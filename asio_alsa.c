@@ -1,0 +1,1023 @@
+/*
+ * WineASIO Unix side: direct ALSA hw backend (exclusive hardware access).
+ *
+ * No JACK server and no PipeWire audio graph in this path. The optional
+ * pw-reserve helper only asks PipeWire/WirePlumber to release the card.
+ * The ASIO device string passed
+ * from the PE side is an ALSA PCM name such as "hw:CARD=X20,DEV=0".
+ *
+ * Playback is stereo float32 on the ASIO side; the backend converts to the
+ * hardware format (S32_LE or S16_LE) that the ALSA device accepts.
+ */
+#ifndef WINE_UNIX_LIB
+#define WINE_UNIX_LIB
+#endif
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <limits.h>
+#include <unistd.h>
+#include <signal.h>
+#include <pthread.h>
+#include <sched.h>
+#include <time.h>
+#include <fcntl.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <sys/eventfd.h>
+#include <sys/syscall.h>
+#include <linux/futex.h>
+#include <poll.h>
+#include <alsa/asoundlib.h>
+
+#include "ntstatus.h"
+#define WIN32_NO_STATUS
+#include "windef.h"
+#include "winbase.h"
+#include "winternl.h"
+#include "wine/unixlib.h"
+#include "unixlib.h"
+
+#define ERR(fmt, ...) do { fprintf(stderr, "wineasio:err: " fmt, ##__VA_ARGS__); } while (0)
+#define WARN(fmt, ...) do { fprintf(stderr, "wineasio:warn: " fmt, ##__VA_ARGS__); } while (0)
+
+#define MAX_OUTPUTS 2
+#define MAX_RATES 32
+
+typedef struct {
+    BOOL active;
+    void *pe_buffer[2];
+    char name[32];
+} OutChannel;
+
+typedef struct {
+    snd_pcm_t *pcm;
+    char device[256];
+    snd_pcm_format_t pcm_format;
+    int pcm_channels;
+    int bytes_per_sample;
+    int sample_rate;
+    int period_size;
+    int buffer_size;
+    int periods;
+
+    int num_inputs;
+    int num_outputs;
+    OutChannel outputs[MAX_OUTPUTS];
+
+    /* Callback hand-off between the ALSA thread and the PE callback thread. */
+    pthread_mutex_t callback_lock;
+    volatile LONG buffer_switch_pending;
+    volatile INT64 pending_cycle;
+    volatile INT64 sample_position;
+    volatile INT64 system_time;
+    BOOL sample_rate_changed;
+    double new_sample_rate;
+    BOOL reset_request;
+    BOOL latency_changed;
+    int event_fd;
+    UINT64 cycle_seq;
+    volatile UINT32 done_seq;
+    volatile LONG host_attached;
+    LONG buffer_index;
+
+    /* ALSA audio thread */
+    pthread_t audio_thread;
+    volatile LONG thread_stop;
+    BOOL thread_started;
+    unsigned char *alsa_buf;
+    size_t alsa_buf_size;
+
+    int state;
+    int hw_rates[MAX_RATES];
+    int hw_rate_count;
+    pid_t reserve_pid;
+} AsioStream;
+
+enum { Loaded = 0, Initialized, Prepared, Running };
+
+static BOOL rate_list_contains(const int *rates, int count, int rate)
+{
+    int i;
+
+    for (i = 0; i < count; i++)
+        if (rates[i] == rate)
+            return TRUE;
+    return FALSE;
+}
+
+static INT64 get_system_time(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (INT64)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+static int card_index_from_device(const char *device)
+{
+    const char *p;
+    char id[64];
+    size_t len;
+
+    if (!device)
+        return -1;
+    p = strstr(device, "CARD=");
+    if (p) {
+        p += 5;
+        len = strcspn(p, ",:");
+        if (!len || len >= sizeof(id))
+            return -1;
+        memcpy(id, p, len);
+        id[len] = '\0';
+        return snd_card_get_index(id);
+    }
+    if (strncmp(device, "hw:", 3) == 0) {
+        char *end;
+        long card = strtol(device + 3, &end, 10);
+        if (end != device + 3)
+            return (int)card;
+    }
+    return -1;
+}
+
+static pid_t start_device_reservation(int card)
+{
+    char name[32];
+    pid_t pid;
+
+    if (card < 0)
+        return 0;
+    snprintf(name, sizeof(name), "Audio%d", card);
+    pid = fork();
+    if (pid < 0)
+        return 0;
+    if (pid == 0) {
+        int fd;
+
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        fd = open("/dev/null", O_WRONLY);
+        if (fd >= 0) {
+            dup2(fd, STDOUT_FILENO);
+            dup2(fd, STDERR_FILENO);
+            if (fd > STDERR_FILENO) close(fd);
+        }
+        execlp("pw-reserve", "pw-reserve", "-n", name, "-a", "WineASIO",
+               "-p", "100", "-r", (char *)NULL);
+        _exit(127);
+    }
+    return pid;
+}
+
+static void stop_device_reservation(AsioStream *stream)
+{
+    if (stream->reserve_pid > 0) {
+        kill(stream->reserve_pid, SIGTERM);
+        waitpid(stream->reserve_pid, NULL, 0);
+        stream->reserve_pid = 0;
+    }
+}
+
+/* Map the current PipeWire default sink to its ALSA card so the standard
+ * WineASIO entry still follows the system default device, while remaining a
+ * direct hw: stream. */
+static void resolve_default_device(char *out, size_t out_size)
+{
+    FILE *f;
+    char sink[256] = "";
+    char line[512];
+    int card = -1;
+    BOOL in_sink = FALSE;
+
+    snprintf(out, out_size, "default");
+    f = popen("LC_ALL=C pactl get-default-sink 2>/dev/null", "r");
+    if (!f)
+        return;
+    if (!fgets(sink, sizeof(sink), f)) {
+        pclose(f);
+        return;
+    }
+    pclose(f);
+    sink[strcspn(sink, "\r\n")] = '\0';
+    if (!sink[0])
+        return;
+
+    f = popen("LC_ALL=C pactl list sinks 2>/dev/null", "r");
+    if (!f)
+        return;
+    while (fgets(line, sizeof(line), f)) {
+        if (strstr(line, "Name: ")) {
+            in_sink = (strstr(line, sink) != NULL);
+            continue;
+        }
+        if (strncmp(line, "Sink #", 6) == 0 || strncmp(line, "Source #", 8) == 0) {
+            in_sink = FALSE;
+            continue;
+        }
+        if (!in_sink)
+            continue;
+        if (strstr(line, "alsa.card = \"")) {
+            const char *p = strstr(line, "alsa.card = \"") + strlen("alsa.card = \"");
+            card = atoi(p);
+            break;
+        }
+    }
+    pclose(f);
+    if (card >= 0)
+        snprintf(out, out_size, "hw:%d,0", card);
+}
+
+static void wake_rt_thread(AsioStream *stream)
+{
+    syscall(SYS_futex, &stream->done_seq, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
+}
+
+static BOOL wait_for_host(AsioStream *stream, UINT32 seq, int nframes)
+{
+    struct timespec now, ts;
+    INT64 timeout, start, left;
+    UINT32 done;
+
+    timeout = stream->sample_rate > 0 ? (INT64)(2e9 * nframes / stream->sample_rate) : 0;
+    if (timeout < 5000000)
+        timeout = 5000000;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    start = (INT64)now.tv_sec * 1000000000LL + now.tv_nsec;
+
+    for (;;) {
+        done = __atomic_load_n(&stream->done_seq, __ATOMIC_ACQUIRE);
+        if ((INT32)(done - seq) >= 0)
+            return TRUE;
+        if (!__atomic_load_n(&stream->host_attached, __ATOMIC_ACQUIRE))
+            return FALSE;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        left = start + timeout - ((INT64)now.tv_sec * 1000000000LL + now.tv_nsec);
+        if (left <= 0)
+            return FALSE;
+        ts.tv_sec = left / 1000000000LL;
+        ts.tv_nsec = left % 1000000000LL;
+        syscall(SYS_futex, &stream->done_seq, FUTEX_WAIT_PRIVATE, done, &ts, NULL, 0);
+    }
+}
+
+static void signal_cycle(AsioStream *stream, UINT32 seq)
+{
+    uint64_t val = 1;
+
+    __atomic_store_n(&stream->pending_cycle, ((INT64)seq << 1) | stream->buffer_index,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&stream->buffer_switch_pending, TRUE, __ATOMIC_RELEASE);
+    eventfd_write(stream->event_fd, val);
+}
+
+static void write_silence(AsioStream *stream, int periods)
+{
+    int i;
+
+    if (!stream->alsa_buf || stream->period_size <= 0)
+        return;
+    memset(stream->alsa_buf, 0, stream->alsa_buf_size);
+    for (i = 0; i < periods; i++) {
+        snd_pcm_sframes_t n = snd_pcm_writei(stream->pcm, stream->alsa_buf,
+                                             stream->period_size);
+        if (n < 0) {
+            if (n == -EPIPE) {
+                snd_pcm_prepare(stream->pcm);
+                continue;
+            }
+            break;
+        }
+    }
+}
+
+static void convert_output(AsioStream *stream, int index)
+{
+    int i, ch;
+    float *left = (float *)stream->outputs[0].pe_buffer[index];
+    float *right = (float *)stream->outputs[1].pe_buffer[index];
+    int have_left = stream->outputs[0].active && left;
+    int have_right = stream->outputs[1].active && right;
+    float *mono = (!have_right && have_left) ? left : NULL;
+    unsigned char *dst = stream->alsa_buf;
+    int frames = stream->period_size;
+
+    if (stream->pcm_format == SND_PCM_FORMAT_S32_LE) {
+        int32_t *out = (int32_t *)dst;
+        for (i = 0; i < frames; i++) {
+            for (ch = 0; ch < stream->pcm_channels; ch++) {
+                float f = 0.0f;
+                if (ch == 0 && have_left) f = left[i];
+                else if (ch == 1 && have_right) f = right[i];
+                else if (ch <= 1 && mono) f = mono[i];
+                if (f > 1.0f) f = 1.0f;
+                if (f < -1.0f) f = -1.0f;
+                *out++ = (int32_t)(f * 2147483647.0f);
+            }
+        }
+    } else {
+        int16_t *out = (int16_t *)dst;
+        for (i = 0; i < frames; i++) {
+            for (ch = 0; ch < stream->pcm_channels; ch++) {
+                float f = 0.0f;
+                if (ch == 0 && have_left) f = left[i];
+                else if (ch == 1 && have_right) f = right[i];
+                else if (ch <= 1 && mono) f = mono[i];
+                if (f > 1.0f) f = 1.0f;
+                if (f < -1.0f) f = -1.0f;
+                *out++ = (int16_t)(f * 32767.0f);
+            }
+        }
+    }
+}
+
+static void *alsa_thread_proc(void *arg)
+{
+    AsioStream *stream = arg;
+
+    while (!__atomic_load_n(&stream->thread_stop, __ATOMIC_ACQUIRE)) {
+        UINT32 seq;
+        BOOL host_done;
+
+        seq = (UINT32)++stream->cycle_seq;
+        stream->buffer_index = (LONG)(seq & 1);
+        __atomic_store_n(&stream->sample_position,
+                         stream->sample_position + stream->period_size, __ATOMIC_RELAXED);
+        __atomic_store_n(&stream->system_time, get_system_time(), __ATOMIC_RELAXED);
+        signal_cycle(stream, seq);
+
+        host_done = wait_for_host(stream, seq, stream->period_size);
+        if (__atomic_load_n(&stream->thread_stop, __ATOMIC_ACQUIRE))
+            break;
+
+        if (host_done)
+            convert_output(stream, stream->buffer_index);
+        else
+            memset(stream->alsa_buf, 0, stream->alsa_buf_size);
+
+        {
+            unsigned char *p = stream->alsa_buf;
+            int left = stream->period_size;
+            while (left > 0) {
+                snd_pcm_sframes_t n = snd_pcm_writei(stream->pcm, p, left);
+                if (n < 0) {
+                    if (__atomic_load_n(&stream->thread_stop, __ATOMIC_ACQUIRE))
+                        break;
+                    fprintf(stderr, "[WineASIO-ALSA] write failed: %ld %s state=%d\n",
+                            (long)n, snd_strerror((int)n),
+                            (int)snd_pcm_state(stream->pcm));
+                    if (n == -EPIPE) {
+                        snd_pcm_prepare(stream->pcm);
+                        break;
+                    }
+                    if (n == -EAGAIN) {
+                        snd_pcm_wait(stream->pcm, 100);
+                        continue;
+                    }
+                    break;
+                }
+                if (n == 0)
+                    break;
+                p += (size_t)n * stream->pcm_channels * stream->bytes_per_sample;
+                left -= (int)n;
+            }
+        }
+    }
+    return NULL;
+}
+
+static int configure_pcm(AsioStream *stream, int rate, BOOL update_fields)
+{
+    snd_pcm_hw_params_t *params;
+    snd_pcm_uframes_t period;
+    unsigned int periods;
+    snd_pcm_uframes_t buffer_size;
+    int rc;
+    unsigned int actual_rate;
+
+    if (!stream->pcm)
+        return -EINVAL;
+
+    /* A configured PCM must be freed before its constraints can be queried
+     * and set to a different rate. */
+    snd_pcm_hw_free(stream->pcm);
+
+    snd_pcm_hw_params_alloca(&params);
+    if ((rc = snd_pcm_hw_params_any(stream->pcm, params)) < 0) goto fail;
+    if ((rc = snd_pcm_hw_params_set_access(stream->pcm, params,
+                                           SND_PCM_ACCESS_RW_INTERLEAVED)) < 0) goto fail;
+    if ((rc = snd_pcm_hw_params_set_format(stream->pcm, params, stream->pcm_format)) < 0) goto fail;
+    if ((rc = snd_pcm_hw_params_set_channels(stream->pcm, params, stream->pcm_channels)) < 0) goto fail;
+    if ((rc = snd_pcm_hw_params_set_rate(stream->pcm, params, (unsigned int)rate, 0)) < 0) goto fail;
+
+    period = stream->period_size > 0 ? (snd_pcm_uframes_t)stream->period_size : 256;
+    if ((rc = snd_pcm_hw_params_set_period_size(stream->pcm, params, period, 0)) < 0) goto fail;
+    periods = stream->periods > 0 ? (unsigned int)stream->periods : 4;
+    if ((rc = snd_pcm_hw_params_set_periods(stream->pcm, params, periods, 0)) < 0) goto fail;
+
+    if ((rc = snd_pcm_hw_params(stream->pcm, params)) < 0) goto fail;
+    snd_pcm_hw_params_get_rate(params, &actual_rate, 0);
+    if ((int)actual_rate != rate) { rc = -EINVAL; goto fail; }
+    snd_pcm_hw_params_get_period_size(params, &period, 0);
+    snd_pcm_hw_params_get_periods(params, &periods, 0);
+    snd_pcm_hw_params_get_buffer_size(params, &buffer_size);
+
+    if (update_fields) {
+        stream->sample_rate = rate;
+        stream->period_size = (int)period;
+        stream->periods = (int)periods;
+        stream->buffer_size = (int)buffer_size;
+        stream->alsa_buf_size = (size_t)period * stream->pcm_channels * stream->bytes_per_sample;
+        free(stream->alsa_buf);
+        stream->alsa_buf = calloc(1, stream->alsa_buf_size);
+        if (!stream->alsa_buf)
+            return -ENOMEM;
+    }
+    if ((rc = snd_pcm_prepare(stream->pcm)) < 0) goto fail;
+    return 0;
+
+fail:
+    return rc;
+}
+
+static int choose_format(AsioStream *stream)
+{
+    snd_pcm_hw_params_t *params;
+    int rc;
+    const snd_pcm_format_t choices[] = { SND_PCM_FORMAT_S32_LE, SND_PCM_FORMAT_S16_LE };
+
+    snd_pcm_hw_params_alloca(&params);
+    if ((rc = snd_pcm_hw_params_any(stream->pcm, params)) < 0)
+        return rc;
+    if ((rc = snd_pcm_hw_params_set_access(stream->pcm, params,
+                                           SND_PCM_ACCESS_RW_INTERLEAVED)) < 0)
+        return rc;
+    if ((rc = snd_pcm_hw_params_set_channels(stream->pcm, params, 2)) < 0)
+        return rc;
+    for (size_t i = 0; i < sizeof(choices) / sizeof(choices[0]); i++) {
+        if (snd_pcm_hw_params_test_format(stream->pcm, params, choices[i]) == 0) {
+            stream->pcm_format = choices[i];
+            stream->bytes_per_sample = snd_pcm_format_physical_width(choices[i]) / 8;
+            return 0;
+        }
+    }
+    return -EINVAL;
+}
+
+static AsioStream *handle_to_stream(asio_handle h)
+{
+    return (AsioStream *)(UINT_PTR)h;
+}
+
+static NTSTATUS asio_init(void *args)
+{
+    struct asio_init_params *params = args;
+    AsioStream *stream;
+    int rate_candidates[] = { 44100, 48000, 96000, 88200, 176400, 192000, 32000, 384000 };
+    int i, rc;
+    int initial_rate = 0;
+    int card;
+
+    stream = calloc(1, sizeof(*stream));
+    if (!stream) {
+        params->result = ASE_NoMemory;
+        return STATUS_SUCCESS;
+    }
+    stream->num_inputs = 0;
+    stream->num_outputs = MAX_OUTPUTS;
+    stream->pcm_channels = 2;
+    stream->period_size = 256;
+    stream->periods = 4;
+    stream->state = Loaded;
+
+    if (params->config.sink[0])
+        snprintf(stream->device, sizeof(stream->device), "%s", params->config.sink);
+    else
+        resolve_default_device(stream->device, sizeof(stream->device));
+    card = card_index_from_device(stream->device);
+    stream->reserve_pid = start_device_reservation(card);
+    for (i = 0; i < 40; i++) {
+        rc = snd_pcm_open(&stream->pcm, stream->device, SND_PCM_STREAM_PLAYBACK, 0);
+        if (rc == 0)
+            break;
+        if (rc != -EBUSY)
+            break;
+        usleep(50000);
+    }
+    if (rc < 0) {
+        ERR("ALSA open '%s' failed: %s\n", stream->device, snd_strerror(rc));
+        stop_device_reservation(stream);
+        free(stream);
+        params->result = ASE_NotPresent;
+        return STATUS_SUCCESS;
+    }
+    rc = choose_format(stream);
+    if (rc < 0) {
+        ERR("ALSA format/channel selection failed: %s\n", snd_strerror(rc));
+        snd_pcm_close(stream->pcm);
+        stop_device_reservation(stream);
+        free(stream);
+        params->result = ASE_HWMalfunction;
+        return STATUS_SUCCESS;
+    }
+
+    for (i = 0; i < (int)(sizeof(rate_candidates) / sizeof(rate_candidates[0])); i++) {
+        int rate = rate_candidates[i];
+        if (configure_pcm(stream, rate, FALSE) == 0 &&
+            stream->hw_rate_count < MAX_RATES)
+            stream->hw_rates[stream->hw_rate_count++] = rate;
+    }
+    if (!stream->hw_rate_count) {
+        ERR("ALSA device '%s' has no usable rate\n", stream->device);
+        snd_pcm_close(stream->pcm);
+        stop_device_reservation(stream);
+        free(stream);
+        params->result = ASE_HWMalfunction;
+        return STATUS_SUCCESS;
+    }
+    for (i = 0; i < stream->hw_rate_count; i++)
+        if (stream->hw_rates[i] == 48000) initial_rate = 48000;
+    if (!initial_rate) initial_rate = stream->hw_rates[0];
+    rc = configure_pcm(stream, initial_rate, TRUE);
+    if (rc < 0) {
+        ERR("ALSA initial configure failed: %s\n", snd_strerror(rc));
+        snd_pcm_close(stream->pcm);
+        stop_device_reservation(stream);
+        free(stream);
+        params->result = ASE_HWMalfunction;
+        return STATUS_SUCCESS;
+    }
+
+    pthread_mutex_init(&stream->callback_lock, NULL);
+    stream->event_fd = eventfd(0, EFD_NONBLOCK);
+    if (stream->event_fd < 0) {
+        snd_pcm_close(stream->pcm);
+        stop_device_reservation(stream);
+        free(stream->alsa_buf);
+        free(stream);
+        params->result = ASE_HWMalfunction;
+        return STATUS_SUCCESS;
+    }
+    stream->state = Initialized;
+    params->handle = (asio_handle)(UINT_PTR)stream;
+    params->input_channels = 0;
+    params->output_channels = MAX_OUTPUTS;
+    params->sample_rate = stream->sample_rate;
+    params->result = ASE_OK;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_exit(void *args)
+{
+    struct asio_exit_params *params = args;
+    AsioStream *stream = handle_to_stream(params->handle);
+
+    if (!stream) {
+        params->result = ASE_InvalidParameter;
+        return STATUS_SUCCESS;
+    }
+    if (stream->thread_started) {
+        __atomic_store_n(&stream->thread_stop, TRUE, __ATOMIC_RELEASE);
+        stream->state = Prepared;
+        __atomic_store_n(&stream->host_attached, FALSE, __ATOMIC_RELEASE);
+        wake_rt_thread(stream);
+        if (stream->pcm)
+            snd_pcm_drop(stream->pcm);
+        pthread_join(stream->audio_thread, NULL);
+        stream->thread_started = FALSE;
+    }
+    if (stream->pcm) snd_pcm_close(stream->pcm);
+    stop_device_reservation(stream);
+    if (stream->event_fd >= 0) close(stream->event_fd);
+    pthread_mutex_destroy(&stream->callback_lock);
+    free(stream->alsa_buf);
+    free(stream);
+    params->result = ASE_OK;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_start(void *args)
+{
+    struct asio_start_params *params = args;
+    AsioStream *stream = handle_to_stream(params->handle);
+    pthread_t thread;
+
+    if (!stream || stream->state != Prepared) {
+        params->result = ASE_InvalidMode;
+        return STATUS_SUCCESS;
+    }
+    if (stream->thread_started) {
+        params->result = ASE_InvalidMode;
+        return STATUS_SUCCESS;
+    }
+    if (snd_pcm_prepare(stream->pcm) < 0) {
+        params->result = ASE_HWMalfunction;
+        return STATUS_SUCCESS;
+    }
+    write_silence(stream, stream->periods > 1 ? stream->periods - 1 : 0);
+    stream->buffer_index = 0;
+    stream->cycle_seq = 0;
+    stream->done_seq = 0;
+    stream->sample_position = 0;
+    stream->system_time = get_system_time();
+    stream->buffer_switch_pending = FALSE;
+    stream->host_attached = FALSE;
+    __atomic_store_n(&stream->thread_stop, FALSE, __ATOMIC_RELEASE);
+    stream->state = Running;
+    if (pthread_create(&thread, NULL, alsa_thread_proc, stream) != 0) {
+        stream->state = Prepared;
+        params->result = ASE_HWMalfunction;
+        return STATUS_SUCCESS;
+    }
+    stream->audio_thread = thread;
+    stream->thread_started = TRUE;
+    params->result = ASE_OK;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_stop(void *args)
+{
+    struct asio_stop_params *params = args;
+    AsioStream *stream = handle_to_stream(params->handle);
+
+    if (!stream || stream->state != Running) {
+        params->result = ASE_InvalidMode;
+        return STATUS_SUCCESS;
+    }
+    stream->state = Prepared;
+    __atomic_store_n(&stream->thread_stop, TRUE, __ATOMIC_RELEASE);
+    __atomic_store_n(&stream->host_attached, FALSE, __ATOMIC_RELEASE);
+    wake_rt_thread(stream);
+    snd_pcm_drop(stream->pcm);
+    if (stream->thread_started) {
+        pthread_join(stream->audio_thread, NULL);
+        stream->thread_started = FALSE;
+    }
+    snd_pcm_prepare(stream->pcm);
+    params->result = ASE_OK;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_get_channels(void *args)
+{
+    struct asio_get_channels_params *params = args;
+    AsioStream *stream = handle_to_stream(params->handle);
+
+    if (!stream) { params->result = ASE_InvalidParameter; return STATUS_SUCCESS; }
+    params->num_inputs = 0;
+    params->num_outputs = MAX_OUTPUTS;
+    params->result = ASE_OK;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_get_latencies(void *args)
+{
+    struct asio_get_latencies_params *params = args;
+    AsioStream *stream = handle_to_stream(params->handle);
+
+    if (!stream) { params->result = ASE_InvalidParameter; return STATUS_SUCCESS; }
+    params->input_latency = 0;
+    params->output_latency = stream->buffer_size;
+    params->result = ASE_OK;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_get_buffer_size(void *args)
+{
+    struct asio_get_buffer_size_params *params = args;
+    AsioStream *stream = handle_to_stream(params->handle);
+
+    if (!stream) { params->result = ASE_InvalidParameter; return STATUS_SUCCESS; }
+    params->min_size = params->max_size = params->preferred_size = stream->period_size;
+    params->granularity = 0;
+    params->result = ASE_OK;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_can_sample_rate(void *args)
+{
+    struct asio_can_sample_rate_params *params = args;
+    AsioStream *stream = handle_to_stream(params->handle);
+    int rate;
+
+    if (!stream) { params->result = ASE_InvalidParameter; return STATUS_SUCCESS; }
+    rate = (int)(params->sample_rate + 0.5);
+    if (params->sample_rate <= 0 ||
+        params->sample_rate - rate > 1e-6 || rate - params->sample_rate > 1e-6) {
+        params->result = ASE_InvalidParameter;
+        return STATUS_SUCCESS;
+    }
+    params->result = rate_list_contains(stream->hw_rates, stream->hw_rate_count, rate)
+                     ? ASE_OK : ASE_NoClock;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_get_sample_rate(void *args)
+{
+    struct asio_get_sample_rate_params *params = args;
+    AsioStream *stream = handle_to_stream(params->handle);
+
+    if (!stream) { params->result = ASE_InvalidParameter; return STATUS_SUCCESS; }
+    params->sample_rate = stream->sample_rate;
+    params->result = ASE_OK;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_set_sample_rate(void *args)
+{
+    struct asio_set_sample_rate_params *params = args;
+    AsioStream *stream = handle_to_stream(params->handle);
+    int rate, rc;
+
+    if (!stream) { params->result = ASE_InvalidParameter; return STATUS_SUCCESS; }
+    rate = (int)(params->sample_rate + 0.5);
+    if (params->sample_rate <= 0 ||
+        params->sample_rate - rate > 1e-6 || rate - params->sample_rate > 1e-6) {
+        params->result = ASE_InvalidParameter;
+        return STATUS_SUCCESS;
+    }
+    if (!rate_list_contains(stream->hw_rates, stream->hw_rate_count, rate)) {
+        params->result = ASE_NoClock;
+        return STATUS_SUCCESS;
+    }
+    if (stream->state == Running) {
+        params->result = ASE_InvalidMode;
+        return STATUS_SUCCESS;
+    }
+    if (rate == stream->sample_rate) {
+        params->result = ASE_OK;
+        return STATUS_SUCCESS;
+    }
+    rc = configure_pcm(stream, rate, TRUE);
+    if (rc < 0) {
+        params->result = ASE_NoClock;
+        return STATUS_SUCCESS;
+    }
+    stream->sample_rate = rate;
+    params->result = ASE_OK;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_get_channel_info(void *args)
+{
+    struct asio_get_channel_info_params *params = args;
+    AsioStream *stream = handle_to_stream(params->handle);
+    int ch;
+
+    if (!stream) { params->result = ASE_InvalidParameter; return STATUS_SUCCESS; }
+    if (params->info.is_input) {
+        params->result = ASE_InvalidParameter;
+        return STATUS_SUCCESS;
+    }
+    ch = params->info.channel;
+    if (ch < 0 || ch >= MAX_OUTPUTS) {
+        params->result = ASE_InvalidParameter;
+        return STATUS_SUCCESS;
+    }
+    params->info.is_active = stream->outputs[ch].active;
+    params->info.channel_group = 0;
+    params->info.sample_type = ASIOSTFloat32LSB;
+    snprintf(params->info.name, sizeof(params->info.name), "out_%d", ch + 1);
+    params->result = ASE_OK;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_create_buffers(void *args)
+{
+    struct asio_create_buffers_params *params = args;
+    AsioStream *stream = handle_to_stream(params->handle);
+    struct asio_buffer_info *infos = params->buffer_infos;
+    int i;
+
+    if (!stream || stream->state < Initialized || !infos || params->num_channels <= 0) {
+        params->result = ASE_InvalidParameter;
+        return STATUS_SUCCESS;
+    }
+    for (i = 0; i < MAX_OUTPUTS; i++) {
+        stream->outputs[i].active = FALSE;
+        stream->outputs[i].pe_buffer[0] = stream->outputs[i].pe_buffer[1] = NULL;
+    }
+    for (i = 0; i < params->num_channels; i++) {
+        int ch;
+        if (infos[i].is_input)
+            continue;
+        ch = (int)infos[i].channel_num;
+        if (ch < 0 || ch >= MAX_OUTPUTS) {
+            params->result = ASE_InvalidParameter;
+            return STATUS_SUCCESS;
+        }
+        stream->outputs[ch].active = TRUE;
+        stream->outputs[ch].pe_buffer[0] = (void *)(UINT_PTR)infos[i].buffer_ptr[0];
+        stream->outputs[ch].pe_buffer[1] = (void *)(UINT_PTR)infos[i].buffer_ptr[1];
+        snprintf(stream->outputs[ch].name, sizeof(stream->outputs[ch].name), "out_%d", ch + 1);
+    }
+    stream->state = Prepared;
+    params->result = ASE_OK;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_dispose_buffers(void *args)
+{
+    struct asio_dispose_buffers_params *params = args;
+    AsioStream *stream = handle_to_stream(params->handle);
+    int i;
+
+    if (!stream) { params->result = ASE_InvalidParameter; return STATUS_SUCCESS; }
+    for (i = 0; i < MAX_OUTPUTS; i++) {
+        stream->outputs[i].active = FALSE;
+        stream->outputs[i].pe_buffer[0] = stream->outputs[i].pe_buffer[1] = NULL;
+    }
+    stream->state = Initialized;
+    params->result = ASE_OK;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_output_ready(void *args)
+{
+    struct asio_output_ready_params *params = args;
+    params->result = ASE_NotPresent;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_get_sample_position(void *args)
+{
+    struct asio_get_sample_position_params *params = args;
+    AsioStream *stream = handle_to_stream(params->handle);
+
+    if (!stream) { params->result = ASE_InvalidParameter; return STATUS_SUCCESS; }
+    params->sample_position = __atomic_load_n(&stream->sample_position, __ATOMIC_RELAXED);
+    params->system_time = __atomic_load_n(&stream->system_time, __ATOMIC_RELAXED);
+    params->result = ASE_OK;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_get_callback(void *args)
+{
+    struct asio_get_callback_params *params = args;
+    AsioStream *stream = handle_to_stream(params->handle);
+
+    if (!stream) { params->result = ASE_InvalidParameter; return STATUS_SUCCESS; }
+    params->buffer_switch_ready = __atomic_load_n(&stream->buffer_switch_pending, __ATOMIC_ACQUIRE);
+    params->buffer_index = (LONG)(__atomic_load_n(&stream->pending_cycle, __ATOMIC_RELAXED) & 1);
+    params->direct_process = TRUE;
+    params->time_info.speed = 1.0;
+    params->time_info.system_time = __atomic_load_n(&stream->system_time, __ATOMIC_RELAXED);
+    params->time_info.sample_position = __atomic_load_n(&stream->sample_position, __ATOMIC_RELAXED);
+    params->time_info.sample_rate = stream->sample_rate;
+    params->time_info.flags = 0x7;
+    if (params->buffer_switch_ready)
+        __atomic_store_n(&stream->buffer_switch_pending, FALSE, __ATOMIC_RELAXED);
+
+    pthread_mutex_lock(&stream->callback_lock);
+    params->sample_rate_changed = stream->sample_rate_changed;
+    params->new_sample_rate = stream->new_sample_rate;
+    params->reset_request = stream->reset_request;
+    params->resync_request = FALSE;
+    params->latency_changed = stream->latency_changed;
+    stream->sample_rate_changed = FALSE;
+    stream->reset_request = FALSE;
+    stream->latency_changed = FALSE;
+    pthread_mutex_unlock(&stream->callback_lock);
+    params->result = ASE_OK;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_wait_callback(void *args)
+{
+    struct asio_wait_callback_params *params = args;
+    AsioStream *stream = handle_to_stream(params->handle);
+    INT64 cycle;
+
+    if (!stream) { params->result = ASE_InvalidParameter; return STATUS_SUCCESS; }
+    __atomic_store_n(&stream->host_attached, TRUE, __ATOMIC_RELEASE);
+    {
+        struct pollfd pfd = { .fd = stream->event_fd, .events = POLLIN };
+        int ret = poll(&pfd, 1, params->timeout_ms > 0 ? params->timeout_ms : 10);
+        if (ret > 0) {
+            uint64_t val;
+            eventfd_read(stream->event_fd, &val);
+        }
+    }
+    params->buffer_switch_ready = __atomic_load_n(&stream->buffer_switch_pending, __ATOMIC_ACQUIRE);
+    cycle = __atomic_load_n(&stream->pending_cycle, __ATOMIC_RELAXED);
+    params->buffer_index = (LONG)(cycle & 1);
+    params->seq = (UINT32)(cycle >> 1);
+    params->direct_process = TRUE;
+    params->time_info.speed = 1.0;
+    params->time_info.system_time = __atomic_load_n(&stream->system_time, __ATOMIC_RELAXED);
+    params->time_info.sample_position = __atomic_load_n(&stream->sample_position, __ATOMIC_RELAXED);
+    params->time_info.sample_rate = stream->sample_rate;
+    params->time_info.flags = 0x7;
+    if (params->buffer_switch_ready)
+        __atomic_store_n(&stream->buffer_switch_pending, FALSE, __ATOMIC_RELAXED);
+    pthread_mutex_lock(&stream->callback_lock);
+    params->sample_rate_changed = stream->sample_rate_changed;
+    params->new_sample_rate = stream->new_sample_rate;
+    params->reset_request = stream->reset_request;
+    params->resync_request = FALSE;
+    params->latency_changed = stream->latency_changed;
+    stream->sample_rate_changed = FALSE;
+    stream->reset_request = FALSE;
+    stream->latency_changed = FALSE;
+    pthread_mutex_unlock(&stream->callback_lock);
+    params->result = ASE_OK;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_callback_done(void *args)
+{
+    struct asio_callback_done_params *params = args;
+    AsioStream *stream = handle_to_stream(params->handle);
+
+    if (!stream) { params->result = ASE_InvalidParameter; return STATUS_SUCCESS; }
+    if (params->detach)
+        __atomic_store_n(&stream->host_attached, FALSE, __ATOMIC_RELEASE);
+    else
+        __atomic_store_n(&stream->done_seq, params->seq, __ATOMIC_RELEASE);
+    wake_rt_thread(stream);
+    params->result = ASE_OK;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_control_panel(void *args)
+{
+    struct asio_control_panel_params *params = args;
+    params->result = ASE_NotPresent;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS asio_future(void *args)
+{
+    struct asio_future_params *params = args;
+    AsioStream *stream = handle_to_stream(params->handle);
+
+    if (!stream) { params->result = ASE_InvalidParameter; return STATUS_SUCCESS; }
+    switch (params->selector) {
+    case kAsioCanTimeInfo:
+    case kAsioCanTimeCode:
+    case kAsioEnableTimeCodeRead:
+    case kAsioDisableTimeCodeRead:
+        params->result = ASE_SUCCESS;
+        break;
+    default:
+        params->result = ASE_NotPresent;
+        break;
+    }
+    return STATUS_SUCCESS;
+}
+
+__attribute__((visibility("default")))
+const unixlib_entry_t __wine_unix_call_funcs[] =
+{
+    asio_init,
+    asio_exit,
+    asio_start,
+    asio_stop,
+    asio_get_channels,
+    asio_get_latencies,
+    asio_get_buffer_size,
+    asio_can_sample_rate,
+    asio_get_sample_rate,
+    asio_set_sample_rate,
+    asio_get_channel_info,
+    asio_create_buffers,
+    asio_dispose_buffers,
+    asio_output_ready,
+    asio_get_sample_position,
+    asio_get_callback,
+    asio_wait_callback,
+    asio_callback_done,
+    asio_control_panel,
+    asio_future,
+};
+C_ASSERT(ARRAYSIZE(__wine_unix_call_funcs) == unix_funcs_count);
+
+#ifdef _WIN64
+__attribute__((visibility("default")))
+const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+{
+    asio_init,
+    asio_exit,
+    asio_start,
+    asio_stop,
+    asio_get_channels,
+    asio_get_latencies,
+    asio_get_buffer_size,
+    asio_can_sample_rate,
+    asio_get_sample_rate,
+    asio_set_sample_rate,
+    asio_get_channel_info,
+    asio_create_buffers,
+    asio_dispose_buffers,
+    asio_output_ready,
+    asio_get_sample_position,
+    asio_get_callback,
+    asio_wait_callback,
+    asio_callback_done,
+    asio_control_panel,
+    asio_future,
+};
+C_ASSERT(ARRAYSIZE(__wine_unix_call_wow64_funcs) == unix_funcs_count);
+#endif

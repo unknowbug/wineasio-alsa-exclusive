@@ -1,0 +1,4 @@
+build_wine11/
+dist/
+tests/*.exe
+*.o
