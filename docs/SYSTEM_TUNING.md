@@ -51,9 +51,11 @@ kernel.sched_rt_runtime_us = 950000
 These settings affect latency and jitter, never the sample stream:
 
 ```sh
-# prefer performance over powersave on audio machines
+# CPU governor is a per-machine listening test, not a fixed rule.
+# The reference machine preferred powersave after the realtime changes;
+# compare powersave/performance at matched level on your own CPU and board.
 for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
-    echo performance | sudo tee "$f" >/dev/null
+    cat "$f"
 done
 
 # keep the audio device powered (device-specific path)
@@ -68,8 +70,7 @@ Avoid `threadirqs` unless the USB IRQ thread is given a priority above the
 `SCHED_FIFO 80` audio thread; otherwise the audio thread can starve the USB
 interrupt thread. With hard IRQs the interrupt handler preempts user RT work.
 
-C-state and CPU-affinity changes are measurable trade-offs: change one item at
-a time and keep the previous values for rollback.
+CPU governor, C-state, and CPU-affinity changes are measurable trade-offs: change one item at a time and keep the previous values for rollback. Results can vary with CPU model, firmware/boost behavior, motherboard/power delivery, USB controller, and possibly CPU clock generation or oscillator behavior.
 
 ## Verification
 

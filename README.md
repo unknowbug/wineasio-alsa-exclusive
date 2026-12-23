@@ -60,6 +60,50 @@ restarting the host.
 - Default sink mapping was verified from a WirePlumber `default-nodes` state file plus the generated sink map, with `pactl` absent from that path.
 - Device loss sets `device_lost`; `Stop` closes the PCM and releases the reservation, and the next `Start` reopens and re-reserves the device. `GetErrorMessage` returns a concrete message for unavailable/hardware errors.
 
+## Optional tuning: CPU governor
+
+CPU frequency scaling is a **per-machine listening test**, not a correctness
+rule. Keep the realtime scheduling settings unchanged while comparing
+governors.
+
+On the development machine (Ryzen 9 7845HX, XMOS USB Audio 2.0, and the
+reference negative-feedback amplifier system), `powersave` was preferred over
+`performance` after the realtime thread and `sw_params` changes. The higher
+frequency/power state added a hard "digital" character; `powersave` kept the
+same thread scheduling and gave a more natural balance. Treat this as one data
+point.
+
+Results can vary widely with CPU model, firmware/boost behavior, motherboard
+and power delivery, USB controller, and possibly CPU clock generation or
+oscillator behavior. Verify on your own system:
+
+- Hold sample rate, sample format, output level, and listening level fixed.
+- Compare governors over several tracks, including quiet passages and dense
+  transients.
+- Use level-matched blind A/B where possible; expectation and SPL differences
+  are large.
+- Change one variable at a time and record CPU model, kernel, governor, and
+  sample rate.
+
+Runtime commands:
+
+```sh
+# test powersave
+for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+    echo powersave | sudo tee "$f" >/dev/null
+done
+
+# compare with performance
+for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+    echo performance | sudo tee "$f" >/dev/null
+done
+```
+
+The governor controls CPU frequency/voltage/power, not thread priority,
+sampling rate, or sample data. Any audible difference belongs to the
+power/noise/timing environment and needs to be judged on the specific system.
+Trust your own ears first.
+
 ## Limitations
 
 - Stereo playback only (`2` outputs, `0` inputs).
