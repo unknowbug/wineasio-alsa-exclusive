@@ -28,6 +28,7 @@
 #include <fcntl.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
+#include <sys/mman.h>
 #include <sys/eventfd.h>
 #include <sys/syscall.h>
 #include <linux/futex.h>
@@ -97,6 +98,7 @@ typedef struct {
     int hw_rate_count;
     pid_t reserve_pid;
     volatile LONG device_lost;
+    volatile UINT32 xrun_count;
 } AsioStream;
 
 enum { Loaded = 0, Initialized, Prepared, Running };
@@ -432,6 +434,11 @@ static void convert_output(AsioStream *stream, int index)
 static void *alsa_thread_proc(void *arg)
 {
     AsioStream *stream = arg;
+    struct sched_param sp;
+
+    memset(&sp, 0, sizeof(sp));
+    sp.sched_priority = 80;
+    pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
 
     while (!__atomic_load_n(&stream->thread_stop, __ATOMIC_ACQUIRE)) {
         UINT32 seq;
@@ -465,6 +472,7 @@ static void *alsa_thread_proc(void *arg)
                             (long)n, snd_strerror((int)n),
                             (int)snd_pcm_state(stream->pcm));
                     if (n == -EPIPE) {
+                        __atomic_add_fetch(&stream->xrun_count, 1, __ATOMIC_RELAXED);
                         snd_pcm_prepare(stream->pcm);
                         break;
                     }
@@ -484,6 +492,24 @@ static void *alsa_thread_proc(void *arg)
         }
     }
     return NULL;
+}
+
+static void apply_sw_params(AsioStream *stream, snd_pcm_uframes_t period,
+                            snd_pcm_uframes_t buffer_size)
+{
+    snd_pcm_sw_params_t *sw;
+
+    if (!stream->pcm)
+        return;
+    snd_pcm_sw_params_alloca(&sw);
+    if (snd_pcm_sw_params_current(stream->pcm, sw) < 0)
+        return;
+    snd_pcm_sw_params_set_avail_min(stream->pcm, sw, period);
+    snd_pcm_sw_params_set_start_threshold(stream->pcm, sw,
+                                         buffer_size > period ? buffer_size - period
+                                                              : period);
+    snd_pcm_sw_params_set_stop_threshold(stream->pcm, sw, buffer_size);
+    snd_pcm_sw_params(stream->pcm, sw);
 }
 
 static int configure_pcm(AsioStream *stream, int rate, BOOL update_fields)
@@ -529,6 +555,7 @@ static int configure_pcm(AsioStream *stream, int rate, BOOL update_fields)
     snd_pcm_hw_params_get_period_size(params, &period, 0);
     snd_pcm_hw_params_get_periods(params, &periods, 0);
     snd_pcm_hw_params_get_buffer_size(params, &buffer_size);
+    apply_sw_params(stream, period, buffer_size);
 
     if (update_fields) {
         stream->sample_rate = rate;
@@ -753,6 +780,10 @@ static NTSTATUS asio_start(void *args)
             return STATUS_SUCCESS;
         }
     }
+    if (stream->alsa_buf && stream->alsa_buf_size > 0) {
+        memset(stream->alsa_buf, 0, stream->alsa_buf_size);
+        mlock(stream->alsa_buf, stream->alsa_buf_size);
+    }
     if (snd_pcm_prepare(stream->pcm) < 0) {
         params->result = ASE_HWMalfunction;
         return STATUS_SUCCESS;
@@ -805,6 +836,11 @@ static NTSTATUS asio_stop(void *args)
         stop_device_reservation(stream);
     } else if (stream->pcm) {
         snd_pcm_prepare(stream->pcm);
+    }
+    {
+        UINT32 xruns = __atomic_exchange_n(&stream->xrun_count, 0, __ATOMIC_RELAXED);
+        if (xruns)
+            fprintf(stderr, "[WineASIO-ALSA] xruns: %u\n", xruns);
     }
     params->result = ASE_OK;
     return STATUS_SUCCESS;

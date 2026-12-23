@@ -54,6 +54,7 @@ restarting the host.
 - XMOS USB Audio 2.0: `S32_LE`, `44100` and `192000` verified; ALSA `hw_params` shows the requested rate and the stream runs.
 - PCM2902 / Behringer: `S16_LE`, `48000` verified; `CanSampleRate(192000)` and `SetSampleRate(192000)` return `ASE_NoClock`.
 - Stop -> SetSampleRate -> Start cycles across `44100/192000/44100/48000` complete with a measured 0 ms Start call.
+- The ALSA audio thread requests `SCHED_FIFO` priority 80 when permitted and falls back to the inherited `nice` level; the PE callback thread stays nice -10. The audio buffer is mlcked and prefaulted; `snd_pcm_sw_params` uses `avail_min=period` and `start_threshold=buffer-period`; xrun counts are reported at Stop.
 - While an ASIO stream owns a card, `org.freedesktop.ReserveDevice1.AudioN` is held by `pw-reserve` and the card disappears from PipeWire; on driver exit WirePlumber reacquires it and the card reappears.
 - Dynamic registration: XMOS and the PCM2902 are discovered as slots 1 and 2; the ASIO registry keys are `WineASIO 1` and `WineASIO 2` with card-specific descriptions.
 - Default sink mapping was verified from a WirePlumber `default-nodes` state file plus the generated sink map, with `pactl` absent from that path.
@@ -124,7 +125,7 @@ WINEDEBUG=-all \
 wine tests/alsa_playback_test.exe default 48000 2000
 ```
 
-The test tone is intentionally -30 dBFS. Keep test output attenuated. `default` uses the standard WineASIO entry and works on any enumerated system; `xmos` and `behringer` are reference-machine aliases. Arguments:
+The test tone is intentionally -30 dBFS. The RT scheduling path is active only when the process has RLIMIT_RTPRIO permission; otherwise it keeps the normal priority. Keep test output attenuated. `default` uses the standard WineASIO entry and works on any enumerated system; `xmos` and `behringer` are reference-machine aliases. Arguments:
 
 ```text
 alsa_playback_test.exe [default|xmos|behringer] [rate] [milliseconds] [switch]

@@ -44,7 +44,7 @@ The existing eventfd callback hand-off is reused:
 2. The PE callback thread calls the host `bufferSwitch`, then acknowledges.
 3. The Unix thread consumes the ASIO Int32LSB buffers and converts them to the highest device-supported format (`S32_LE`, `S24_3LE`, `S24_LE`, `S16_LE`), then writes one ALSA period.
 
-There is no resampling inside WineASIO. The exact rate is requested with `snd_pcm_hw_params_set_rate()` and verified with `snd_pcm_hw_params_get_rate()`.
+There is no resampling inside WineASIO. The exact rate is requested with `snd_pcm_hw_params_set_rate()` and verified with `snd_pcm_hw_params_get_rate()`. The audio thread requests `SCHED_FIFO` priority 80 and blocks on ALSA/futex; a permission failure leaves the inherited nice level in place. The audio buffer is mlcked and prefaulted, and `sw_params` uses `avail_min=period` and `start_threshold=buffer-period`.
 
 ## Sample-rate behavior
 
