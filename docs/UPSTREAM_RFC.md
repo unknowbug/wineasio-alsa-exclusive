@@ -40,7 +40,7 @@ The existing eventfd callback hand-off is reused:
 
 1. The Unix audio thread advances the sample clock and posts a cycle to the PE callback thread.
 2. The PE callback thread calls the host `bufferSwitch`, then acknowledges.
-3. The Unix thread converts the ASIO Float32 buffers and writes one ALSA period.
+3. The Unix thread consumes the ASIO Int32LSB buffers (direct copy for S32_LE, int32 to int16 shift for S16_LE) and writes one ALSA period.
 
 There is no resampling inside WineASIO. The exact rate is requested with `snd_pcm_hw_params_set_rate()` and verified with `snd_pcm_hw_params_get_rate()`.
 

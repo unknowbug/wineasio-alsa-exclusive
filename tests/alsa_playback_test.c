@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include <math.h>
+#include <stdint.h>
 #include <ole2.h>
 
 static const GUID CLSID_DEFAULT = {
@@ -75,13 +76,14 @@ static long long pos;
 
 static void fill(long index)
 {
-    float *l = (float *)bufinfo[0].buffers[index];
-    float *r = (float *)bufinfo[1].buffers[index];
+    int32_t *l = (int32_t *)bufinfo[0].buffers[index];
+    int32_t *r = (int32_t *)bufinfo[1].buffers[index];
     long i;
     for (i = 0; i < bufsize; i++) {
-        float v = 0.03f * (float)sin(phase);
+        double s = 0.03 * sin(phase);
         phase += step;
         if (phase > 6.283185307179586) phase -= 6.283185307179586;
+        int32_t v = (int32_t)(s * 2147483647.0);
         if (l) l[i] = v;
         if (r) r[i] = v;
     }

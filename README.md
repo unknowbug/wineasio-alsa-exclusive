@@ -43,7 +43,7 @@ Edit the `wineasio_devices[]` table in `asio_pe.c` to match other cards. Generic
 
 - Stereo playback only (`2` outputs, `0` inputs).
 - Fixed ALSA period size `256` frames, `4` periods (`1024` frame buffer).
-- ASIO sample type is `Float32LSB`; the Unix side converts to `S32_LE` for XMOS and `S16_LE` for the PCM2902. There is no resampling.
+- ASIO sample type is `Int32LSB`; the Unix side copies int32 directly to `S32_LE` for XMOS and shifts int32 to `S16_LE` for the PCM2902. There is no resampling.
 - Linux x86_64 Wine 11 PE-only/WoW64 layout is the tested target.
 - `pw-reserve` is optional at build time. When it is absent, direct `hw:` access still works if PipeWire/WirePlumber has released the card; otherwise open fails with `EBUSY`.
 

@@ -912,7 +912,7 @@ LONG STDMETHODCALLTYPE CreateBuffers(LPWINEASIO iface, ASIOBufferInfo *bufferInf
      * guarantees 32-bit compatible addresses. Pass these pointers to Unix
      * side for use in audio callbacks.
      */
-    buffer_bytes = sizeof(float) * bufferSize;  /* the ASIO path uses float samples */
+    buffer_bytes = sizeof(int32_t) * bufferSize;  /* ASIO type is Int32LSB */
 
     /* Free old PE-side buffers if any */
     if (This->pe_audio_buffers) {

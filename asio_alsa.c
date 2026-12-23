@@ -6,8 +6,8 @@
  * The ASIO device string passed
  * from the PE side is an ALSA PCM name such as "hw:CARD=X20,DEV=0".
  *
- * Playback is stereo float32 on the ASIO side; the backend converts to the
- * hardware format (S32_LE or S16_LE) that the ALSA device accepts.
+ * Playback is stereo Int32LSB on the ASIO side; the backend copies to S32_LE
+ * or shifts to S16_LE for the hardware format the ALSA device accepts.
  */
 #ifndef WINE_UNIX_LIB
 #define WINE_UNIX_LIB
@@ -296,11 +296,11 @@ static void write_silence(AsioStream *stream, int periods)
 static void convert_output(AsioStream *stream, int index)
 {
     int i, ch;
-    float *left = (float *)stream->outputs[0].pe_buffer[index];
-    float *right = (float *)stream->outputs[1].pe_buffer[index];
+    int32_t *left = (int32_t *)stream->outputs[0].pe_buffer[index];
+    int32_t *right = (int32_t *)stream->outputs[1].pe_buffer[index];
     int have_left = stream->outputs[0].active && left;
     int have_right = stream->outputs[1].active && right;
-    float *mono = (!have_right && have_left) ? left : NULL;
+    int32_t *mono = (!have_right && have_left) ? left : NULL;
     unsigned char *dst = stream->alsa_buf;
     int frames = stream->period_size;
 
@@ -308,26 +308,22 @@ static void convert_output(AsioStream *stream, int index)
         int32_t *out = (int32_t *)dst;
         for (i = 0; i < frames; i++) {
             for (ch = 0; ch < stream->pcm_channels; ch++) {
-                float f = 0.0f;
-                if (ch == 0 && have_left) f = left[i];
-                else if (ch == 1 && have_right) f = right[i];
-                else if (ch <= 1 && mono) f = mono[i];
-                if (f > 1.0f) f = 1.0f;
-                if (f < -1.0f) f = -1.0f;
-                *out++ = (int32_t)(f * 2147483647.0f);
+                int32_t v = 0;
+                if (ch == 0 && have_left) v = left[i];
+                else if (ch == 1 && have_right) v = right[i];
+                else if (ch <= 1 && mono) v = mono[i];
+                *out++ = v;
             }
         }
     } else {
         int16_t *out = (int16_t *)dst;
         for (i = 0; i < frames; i++) {
             for (ch = 0; ch < stream->pcm_channels; ch++) {
-                float f = 0.0f;
-                if (ch == 0 && have_left) f = left[i];
-                else if (ch == 1 && have_right) f = right[i];
-                else if (ch <= 1 && mono) f = mono[i];
-                if (f > 1.0f) f = 1.0f;
-                if (f < -1.0f) f = -1.0f;
-                *out++ = (int16_t)(f * 32767.0f);
+                int32_t v = 0;
+                if (ch == 0 && have_left) v = left[i];
+                else if (ch == 1 && have_right) v = right[i];
+                else if (ch <= 1 && mono) v = mono[i];
+                *out++ = (int16_t)(v >> 16);
             }
         }
     }
@@ -778,7 +774,7 @@ static NTSTATUS asio_get_channel_info(void *args)
     }
     params->info.is_active = stream->outputs[ch].active;
     params->info.channel_group = 0;
-    params->info.sample_type = ASIOSTFloat32LSB;
+    params->info.sample_type = ASIOSTInt32LSB;
     snprintf(params->info.name, sizeof(params->info.name), "out_%d", ch + 1);
     params->result = ASE_OK;
     return STATUS_SUCCESS;
