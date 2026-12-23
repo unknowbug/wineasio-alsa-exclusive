@@ -72,6 +72,11 @@ interrupt thread. With hard IRQs the interrupt handler preempts user RT work.
 
 CPU governor, C-state, and CPU-affinity changes are measurable trade-offs: change one item at a time and keep the previous values for rollback. Results can vary with CPU model, firmware/boost behavior, motherboard/power delivery, USB controller, and possibly CPU clock generation or oscillator behavior.
 
+As a personal listening observation across PC and non-PC audio systems,
+realtime scheduling usually helps, while over-high priority can cause dropouts
+or stability failures; higher CPU performance/frequency can be counterproductive.
+Verify these on the specific system rather than treating them as universal rules.
+
 ## Verification
 
 ```sh
