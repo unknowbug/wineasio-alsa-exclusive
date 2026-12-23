@@ -357,10 +357,10 @@ typedef struct WineAsioDevice {
 static const GUID CLSID_WineASIO = {
     0x48d0c522, 0xbfcc, 0x45cc, { 0x8b, 0x84, 0x17, 0xf2, 0x5f, 0x33, 0xe6, 0xe8 }
 };
-static const GUID CLSID_WineASIO_Xmos = {
+static const GUID CLSID_WineASIO_Slot1 = {
     0x81cdd6ce, 0xcfea, 0x4eea, { 0xb6, 0xf1, 0x88, 0xfc, 0x0c, 0xec, 0xce, 0x02 }
 };
-static const GUID CLSID_WineASIO_Behringer = {
+static const GUID CLSID_WineASIO_Slot2 = {
     0x8f2f1492, 0xc427, 0x4d04, { 0xbd, 0x21, 0x22, 0xf2, 0x08, 0x8e, 0x12, 0x68 }
 };
 static const GUID CLSID_WineASIO_Slot3 = {
@@ -388,11 +388,11 @@ static WineAsioDevice wineasio_devices[MAX_ASIO_DEVICES] = {
         "WineASIO", "WineASIO Driver (system default device)", ""
     },
     {
-        &CLSID_WineASIO_Xmos, "{81CDD6CE-CFEA-4EEA-B6F1-88FC0CECCE02}", FALSE,
+        &CLSID_WineASIO_Slot1, "{81CDD6CE-CFEA-4EEA-B6F1-88FC0CECCE02}", FALSE,
         "WineASIO", "WineASIO Driver (slot 1)", ""
     },
     {
-        &CLSID_WineASIO_Behringer, "{8F2F1492-C427-4D04-BD21-22F2088E1268}", FALSE,
+        &CLSID_WineASIO_Slot2, "{8F2F1492-C427-4D04-BD21-22F2088E1268}", FALSE,
         "WineASIO", "WineASIO Driver (slot 2)", ""
     },
     {
