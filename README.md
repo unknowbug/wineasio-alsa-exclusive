@@ -73,12 +73,6 @@ frequency/power state added a hard "digital" character; `powersave` kept the
 same thread scheduling and gave a more natural balance. Treat this as one data
 point.
 
-The broader observation is personal listening experience across PC and
-non-PC audio systems: realtime scheduling is usually positive, with the main
-failure mode being dropouts or system instability when priority is pushed too
-high; higher CPU performance/frequency is not automatically better. These are
-hypotheses to verify on the specific system, not universal rules.
-
 Results can vary widely with CPU model, firmware/boost behavior, motherboard
 and power delivery, USB controller, and possibly CPU clock generation or
 oscillator behavior. Verify on your own system:
