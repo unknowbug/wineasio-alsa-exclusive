@@ -62,8 +62,8 @@ restarting the host.
 ## Limitations
 
 - Stereo playback only (`2` outputs, `0` inputs).
-- Fixed ALSA period size `256` frames, `4` periods (`1024` frame buffer).
-- ASIO sample type is `Int32LSB`; the Unix side copies int32 directly to `S32_LE` for XMOS and shifts int32 to `S16_LE` for the PCM2902. There is no resampling.
+- Preferred ALSA period size `256` frames and `4` periods; the backend falls back to the nearest device-supported values and reports the actual sizes to the ASIO host.
+- ASIO sample type is `Int32LSB`; the Unix side converts int32 to the highest device-supported format in the order `S32_LE`, `S24_3LE`, `S24_LE`, `S16_LE`. There is no resampling, mixing, volume processing, or dither.
 - Linux x86_64 Wine 11 PE-only/WoW64 layout is the tested target.
 - `pw-reserve` is optional at build time. When it is absent, direct `hw:` access still works if PipeWire/WirePlumber has released the card; otherwise open fails with `EBUSY`.
 - Newly plugged/unplugged cards require re-running the enumeration/registration script and restarting the host to refresh the ASIO device list. The active device itself is reopened on the next Start after a loss.
@@ -79,7 +79,7 @@ Requirements:
 - Optional: `pw-reserve`, `pactl` (PipeWire utilities)
 
 ```sh
-export WINE_PREFIX=/opt/deepin-wine11-stable
+export WINE_PREFIX=/path/to/wine
 export WINE_SDK_INCLUDE=/path/to/wine-sdk-headers
 bash scripts/build-wine11.sh
 ```
@@ -121,10 +121,10 @@ x86_64-w64-mingw32-gcc -O2 -o tests/alsa_playback_test.exe \
 WINEPREFIX=/path/to/prefix \
 WINEDLLPATH="$PWD/dist/lib/wine" \
 WINEDEBUG=-all \
-wine tests/alsa_playback_test.exe xmos 44100 2000
+wine tests/alsa_playback_test.exe default 48000 2000
 ```
 
-The test tone is intentionally -30 dBFS. Keep test output attenuated. Arguments:
+The test tone is intentionally -30 dBFS. Keep test output attenuated. `default` uses the standard WineASIO entry and works on any enumerated system; `xmos` and `behringer` are reference-machine aliases. Arguments:
 
 ```text
 alsa_playback_test.exe [default|xmos|behringer] [rate] [milliseconds] [switch]

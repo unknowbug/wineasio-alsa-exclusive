@@ -17,7 +17,7 @@ x86_64-w64-mingw32-gcc -O2 -o alsa_playback_test.exe \
 WINEPREFIX=/path/to/prefix \
 WINEDLLPATH=/path/to/repo/dist/lib/wine \
 WINEDEBUG=-all \
-wine alsa_playback_test.exe xmos 44100 2000
+wine alsa_playback_test.exe default 48000 2000
 ```
 
 Arguments:
@@ -26,9 +26,9 @@ Arguments:
 alsa_playback_test.exe [default|xmos|behringer] [rate] [milliseconds] [switch]
 ```
 
-- `default`: the standard `WineASIO` entry (system default sink)
-- `xmos`: the XMOS slot CLSID (slot 1 on the reference machine)
-- `behringer`: the Behringer slot CLSID (slot 2 on the reference machine)
+- `default`: the standard `WineASIO` entry (works on any enumerated system)
+- `xmos`: the XMOS slot CLSID (reference-machine alias; slot 1 on the reference machine)
+- `behringer`: the Behringer slot CLSID (reference-machine alias; slot 2 on the reference machine)
 - `switch`: `Stop -> SetSampleRate -> Start` across 44100, 192000, 44100, 48000
 
 Device slots are enumerated by `scripts/enumerate-alsa-devices.sh` and stored under `HKLM\Software\WineASIO\Devices`; the test host addresses the fixed slot CLSIDs directly.

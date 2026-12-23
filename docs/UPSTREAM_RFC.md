@@ -42,7 +42,7 @@ The existing eventfd callback hand-off is reused:
 
 1. The Unix audio thread advances the sample clock and posts a cycle to the PE callback thread.
 2. The PE callback thread calls the host `bufferSwitch`, then acknowledges.
-3. The Unix thread consumes the ASIO Int32LSB buffers (direct copy for S32_LE, int32 to int16 shift for S16_LE) and writes one ALSA period.
+3. The Unix thread consumes the ASIO Int32LSB buffers and converts them to the highest device-supported format (`S32_LE`, `S24_3LE`, `S24_LE`, `S16_LE`), then writes one ALSA period.
 
 There is no resampling inside WineASIO. The exact rate is requested with `snd_pcm_hw_params_set_rate()` and verified with `snd_pcm_hw_params_get_rate()`.
 
@@ -79,7 +79,7 @@ Additional observations:
 ## Limitations of the reference implementation
 
 - Stereo playback only: 2 outputs and 0 inputs.
-- Fixed period 256 frames / 4 periods.
+- Preferred period 256 frames / 4 periods; the backend falls back to device-supported period/period values and reports actual sizes.
 - Newly plugged/unplugged cards require re-running the enumeration/registration script and restarting the host to refresh the ASIO device list. The active ASIO device reopens on the next Start after a loss and exposes `GetErrorMessage` text.
 - Default ASIO entry maps the current WirePlumber/PipeWire default sink to its ALSA card when the state file and map are available; non-ALSA defaults fall back to the shared ALSA `default` PCM.
 - Linux x86_64 Wine 11 PE/unixlib was the tested target.

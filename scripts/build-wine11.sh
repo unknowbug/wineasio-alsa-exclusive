@@ -3,7 +3,25 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-WINE_PREFIX=${WINE_PREFIX:-/opt/deepin-wine11-stable}
+WINE_PREFIX=${WINE_PREFIX:-}
+if [ -z "$WINE_PREFIX" ]; then
+    for d in /opt/wine-stable /opt/wine-devel /opt/wine-staging /opt/deepin-wine11-stable /usr; do
+        if [ -x "$d/bin/winebuild" ] || [ -x "$d/bin/wine" ]; then
+            WINE_PREFIX=$d
+            break
+        fi
+    done
+fi
+if [ -z "$WINE_PREFIX" ] && command -v winebuild >/dev/null 2>&1; then
+    WINE_PREFIX=$(dirname "$(dirname "$(command -v winebuild)")")
+fi
+if [ -z "$WINE_PREFIX" ] && command -v wine >/dev/null 2>&1; then
+    WINE_PREFIX=$(dirname "$(dirname "$(command -v wine)")")
+fi
+if [ -z "$WINE_PREFIX" ]; then
+    echo "ERROR: Wine installation not found; set WINE_PREFIX." >&2
+    exit 1
+fi
 WINE_SDK_INCLUDE=${WINE_SDK_INCLUDE:-}
 
 if [ -z "$WINE_SDK_INCLUDE" ]; then
@@ -12,8 +30,7 @@ if [ -z "$WINE_SDK_INCLUDE" ]; then
         /usr/include/wine \
         /usr/local/include/wine \
         /opt/wine-stable/include \
-        /opt/wine-devel/include \
-        "$HOME/work/pipeasio/wine-headers"
+        /opt/wine-devel/include
     do
         if [ -f "$d/ntstatus.h" ] && [ -f "$d/wine/unixlib.h" ]; then
             WINE_SDK_INCLUDE=$d

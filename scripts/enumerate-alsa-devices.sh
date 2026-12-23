@@ -16,11 +16,22 @@ if [ "${1:-}" = "--all" ]; then
 fi
 
 : "${WINEPREFIX:?set WINEPREFIX to the Wine prefix}"
-WINE_BIN=${WINE_BIN:-wine}
-if [ ! -x "$WINE_BIN" ] && command -v wine >/dev/null 2>&1; then
+WINE_BIN=${WINE_BIN:-}
+if [ -z "$WINE_BIN" ] && command -v wine >/dev/null 2>&1; then
     WINE_BIN=$(command -v wine)
 fi
-[ -x "$WINE_BIN" ] || { echo "wine binary not found" >&2; exit 1; }
+if [ -z "$WINE_BIN" ]; then
+    for d in /opt/wine-stable /opt/wine-devel /opt/deepin-wine11-stable /usr; do
+        if [ -x "$d/bin/wine" ]; then
+            WINE_BIN=$d/bin/wine
+            break
+        fi
+    done
+fi
+if [ -z "$WINE_BIN" ] || [ ! -x "$WINE_BIN" ]; then
+    echo "wine binary not found" >&2
+    exit 1
+fi
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/wineasio"
 mkdir -p "$CONFIG_DIR"

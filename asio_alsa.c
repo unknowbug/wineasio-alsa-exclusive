@@ -6,8 +6,9 @@
  * The ASIO device string passed
  * from the PE side is an ALSA PCM name such as "hw:CARD=X20,DEV=0".
  *
- * Playback is stereo Int32LSB on the ASIO side; the backend copies to S32_LE
- * or shifts to S16_LE for the hardware format the ALSA device accepts.
+ * Playback is stereo Int32LSB on the ASIO side; the backend converts to the
+ * hardware format (S32_LE, S24_3LE, S24_LE or S16_LE) selected from the
+ * device's supported formats.
  */
 #ifndef WINE_UNIX_LIB
 #define WINE_UNIX_LIB
@@ -388,6 +389,32 @@ static void convert_output(AsioStream *stream, int index)
                 *out++ = v;
             }
         }
+    } else if (stream->pcm_format == SND_PCM_FORMAT_S24_3LE) {
+        unsigned char *out = dst;
+        for (i = 0; i < frames; i++) {
+            for (ch = 0; ch < stream->pcm_channels; ch++) {
+                int32_t v = 0;
+                uint32_t u;
+                if (ch == 0 && have_left) v = left[i];
+                else if (ch == 1 && have_right) v = right[i];
+                else if (ch <= 1 && mono) v = mono[i];
+                u = (uint32_t)v >> 8;
+                *out++ = (unsigned char)(u & 0xff);
+                *out++ = (unsigned char)((u >> 8) & 0xff);
+                *out++ = (unsigned char)((u >> 16) & 0xff);
+            }
+        }
+    } else if (stream->pcm_format == SND_PCM_FORMAT_S24_LE) {
+        uint32_t *out = (uint32_t *)dst;
+        for (i = 0; i < frames; i++) {
+            for (ch = 0; ch < stream->pcm_channels; ch++) {
+                int32_t v = 0;
+                if (ch == 0 && have_left) v = left[i];
+                else if (ch == 1 && have_right) v = right[i];
+                else if (ch <= 1 && mono) v = mono[i];
+                *out++ = ((uint32_t)v >> 8) & 0x00ffffff;
+            }
+        }
     } else {
         int16_t *out = (int16_t *)dst;
         for (i = 0; i < frames; i++) {
@@ -484,9 +511,17 @@ static int configure_pcm(AsioStream *stream, int rate, BOOL update_fields)
     if ((rc = snd_pcm_hw_params_set_rate(stream->pcm, params, (unsigned int)rate, 0)) < 0) goto fail;
 
     period = stream->period_size > 0 ? (snd_pcm_uframes_t)stream->period_size : 256;
-    if ((rc = snd_pcm_hw_params_set_period_size(stream->pcm, params, period, 0)) < 0) goto fail;
+    if ((rc = snd_pcm_hw_params_set_period_size(stream->pcm, params, period, 0)) < 0) {
+        snd_pcm_uframes_t near = period;
+        rc = snd_pcm_hw_params_set_period_size_near(stream->pcm, params, &near, 0);
+        if (rc < 0) goto fail;
+    }
     periods = stream->periods > 0 ? (unsigned int)stream->periods : 4;
-    if ((rc = snd_pcm_hw_params_set_periods(stream->pcm, params, periods, 0)) < 0) goto fail;
+    if ((rc = snd_pcm_hw_params_set_periods(stream->pcm, params, periods, 0)) < 0) {
+        unsigned int near = periods;
+        rc = snd_pcm_hw_params_set_periods_near(stream->pcm, params, &near, 0);
+        if (rc < 0) goto fail;
+    }
 
     if ((rc = snd_pcm_hw_params(stream->pcm, params)) < 0) goto fail;
     snd_pcm_hw_params_get_rate(params, &actual_rate, 0);
@@ -517,7 +552,12 @@ static int choose_format(AsioStream *stream)
 {
     snd_pcm_hw_params_t *params;
     int rc;
-    const snd_pcm_format_t choices[] = { SND_PCM_FORMAT_S32_LE, SND_PCM_FORMAT_S16_LE };
+    const snd_pcm_format_t choices[] = {
+        SND_PCM_FORMAT_S32_LE,
+        SND_PCM_FORMAT_S24_3LE,
+        SND_PCM_FORMAT_S24_LE,
+        SND_PCM_FORMAT_S16_LE,
+    };
 
     snd_pcm_hw_params_alloca(&params);
     if ((rc = snd_pcm_hw_params_any(stream->pcm, params)) < 0)

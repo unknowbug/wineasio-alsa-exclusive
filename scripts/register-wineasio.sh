@@ -9,8 +9,22 @@ if [ -z "$WINEPREFIX" ]; then
     exit 2
 fi
 
-WINE_BIN=${WINE_BIN:-/opt/deepin-wine11-stable/bin/wine}
-[ -x "$WINE_BIN" ] || WINE_BIN=$(command -v wine)
+if [ -z "${WINE_BIN:-}" ]; then
+    if command -v wine >/dev/null 2>&1; then
+        WINE_BIN=$(command -v wine)
+    else
+        for d in /opt/wine-stable /opt/wine-devel /opt/deepin-wine11-stable /usr; do
+            if [ -x "$d/bin/wine" ]; then
+                WINE_BIN=$d/bin/wine
+                break
+            fi
+        done
+    fi
+fi
+if [ -z "${WINE_BIN:-}" ] || [ ! -x "$WINE_BIN" ]; then
+    echo "ERROR: wine executable not found; set WINE_BIN." >&2
+    exit 1
+fi
 
 DLL="$ROOT/dist/lib/wine/x86_64-windows/wineasio64.dll"
 SO="$ROOT/dist/lib/wine/x86_64-unix/wineasio64.so"
