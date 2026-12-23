@@ -26,9 +26,11 @@ A direct ALSA backend fills that gap without adding another server. The referenc
 ## Reference implementation
 
 - `asio_alsa.c`: Unix unixlib backend.
-- `asio_pe.c`: Wine 11 PE side, with three ASIO device entries.
+- `asio_pe.c`: Wine 11 PE side, with the standard default entry and eight fixed slot entries loaded from registry configuration.
 - `unixlib.h`: existing PE/unixlib parameter ABI.
 - `pw-reserve`: optional external helper. The child is started with `fork`/`exec` before `snd_pcm_open`; it is terminated when the ASIO stream exits. `pw-reserve` is a D-Bus `org.freedesktop.ReserveDevice1` client and is not part of the sample path.
+- `scripts/enumerate-alsa-devices.sh`: enumerates `/proc/asound`, maintains a stable card:device slot map, writes `HKLM\Software\WineASIO\Devices\<slot>`, and generates the PipeWire sink-to-ALSA map.
+- Default sink resolution first reads WirePlumber's `default-nodes` state and the generated sink map, falling back to `pactl` only when the state is absent.
 
 Audio path:
 
@@ -78,15 +80,15 @@ Additional observations:
 
 - Stereo playback only: 2 outputs and 0 inputs.
 - Fixed period 256 frames / 4 periods.
-- Three fixed device entries; two of them contain machine-specific `hw:CARD=...` names.
-- Default ASIO entry maps the current PipeWire default sink to its ALSA card when one is present; non-ALSA defaults fall back to the shared ALSA `default` PCM.
+- Newly plugged/unplugged cards require re-running the enumeration/registration script and restarting the host to refresh the ASIO device list. The active ASIO device reopens on the next Start after a loss and exposes `GetErrorMessage` text.
+- Default ASIO entry maps the current WirePlumber/PipeWire default sink to its ALSA card when the state file and map are available; non-ALSA defaults fall back to the shared ALSA `default` PCM.
 - Linux x86_64 Wine 11 PE/unixlib was the tested target.
 - Capture, multichannel, flexible buffer sizing, and upstream settings integration are unimplemented.
 
 ## Proposed upstream integration
 
 1. Add a build-time backend selector. The reference repository is already ALSA-only; upstream should preserve JACK as the default backend.
-2. Add generic ALSA device discovery or a configuration mechanism instead of hard-coded `XMOS`/`Behringer` entries.
+2. The reference uses `/proc/asound` enumeration plus registry-configured slots and a stable slot map; upstream may integrate this or replace it with a settings UI.
 3. Make `pw-reserve` optional and document the PipeWire device-reservation behavior.
 4. Reuse the PE/unixlib callback bridge and ASIO COM implementation.
 5. Keep the existing JACK backend and its sample-rate behavior for JACK2 users.

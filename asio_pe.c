@@ -339,15 +339,19 @@ struct IWineASIO {
     void *pe_audio_buffers;     /* Block of all audio buffers */
     LONG pe_num_buffers;        /* Number of channels */
     LONG pe_buffer_size;        /* Samples per buffer */
+    char error_message[256];
 };
 
 typedef struct WineAsioDevice {
     const GUID *clsid;
     const char *clsid_str;
-    const char *driver_name;
-    const char *description;
-    const char *sink;
+    BOOL active;
+    char driver_name[64];
+    char description[256];
+    char sink[256];
 } WineAsioDevice;
+
+#define MAX_ASIO_DEVICES 9
 
 /* Standard WineASIO keeps the original CLSID and follows the system default sink. */
 static const GUID CLSID_WineASIO = {
@@ -359,30 +363,128 @@ static const GUID CLSID_WineASIO_Xmos = {
 static const GUID CLSID_WineASIO_Behringer = {
     0x8f2f1492, 0xc427, 0x4d04, { 0xbd, 0x21, 0x22, 0xf2, 0x08, 0x8e, 0x12, 0x68 }
 };
+static const GUID CLSID_WineASIO_Slot3 = {
+    0x2bcae242, 0x68f5, 0x475e, { 0xb0, 0x2d, 0xc8, 0x50, 0x28, 0x7a, 0x9b, 0x62 }
+};
+static const GUID CLSID_WineASIO_Slot4 = {
+    0xfd369bb3, 0x17e6, 0x4d5e, { 0x97, 0x4d, 0x4c, 0x4b, 0xe5, 0x88, 0xc4, 0xbf }
+};
+static const GUID CLSID_WineASIO_Slot5 = {
+    0xb36dd156, 0xca72, 0x4107, { 0x8c, 0x5b, 0x60, 0x9d, 0x4f, 0x1b, 0x35, 0x5a }
+};
+static const GUID CLSID_WineASIO_Slot6 = {
+    0xe2fc8848, 0xfbdd, 0x4d00, { 0xbd, 0x6b, 0xe5, 0x66, 0x9f, 0xf3, 0x85, 0xfb }
+};
+static const GUID CLSID_WineASIO_Slot7 = {
+    0x2ea6b5a4, 0x5888, 0x4ea6, { 0xaf, 0xde, 0xb7, 0x23, 0xf7, 0xb2, 0x45, 0xd1 }
+};
+static const GUID CLSID_WineASIO_Slot8 = {
+    0x9faac445, 0xf86f, 0x411a, { 0xb1, 0xb1, 0xa0, 0xe1, 0x4d, 0xfb, 0x86, 0x8d }
+};
 
-static const WineAsioDevice wineasio_devices[] = {
+static WineAsioDevice wineasio_devices[MAX_ASIO_DEVICES] = {
     {
-        &CLSID_WineASIO,
-        "{48D0C522-BFCC-45CC-8B84-17F25F33E6E8}",
-        "WineASIO",
-        "WineASIO Driver (system default device)",
-        "",
+        &CLSID_WineASIO, "{48D0C522-BFCC-45CC-8B84-17F25F33E6E8}", TRUE,
+        "WineASIO", "WineASIO Driver (system default device)", ""
     },
     {
-        &CLSID_WineASIO_Xmos,
-        "{81CDD6CE-CFEA-4EEA-B6F1-88FC0CECCE02}",
-        "WineASIO XMOS",
-        "WineASIO Driver (XMOS USB Audio 2.0)",
-        "hw:CARD=X20,DEV=0",
+        &CLSID_WineASIO_Xmos, "{81CDD6CE-CFEA-4EEA-B6F1-88FC0CECCE02}", FALSE,
+        "WineASIO", "WineASIO Driver (slot 1)", ""
     },
     {
-        &CLSID_WineASIO_Behringer,
-        "{8F2F1492-C427-4D04-BD21-22F2088E1268}",
-        "WineASIO Behringer",
-        "WineASIO Driver (PCM2902 / Behringer)",
-        "hw:CARD=CODEC,DEV=0",
+        &CLSID_WineASIO_Behringer, "{8F2F1492-C427-4D04-BD21-22F2088E1268}", FALSE,
+        "WineASIO", "WineASIO Driver (slot 2)", ""
+    },
+    {
+        &CLSID_WineASIO_Slot3, "{2BCAE242-68F5-475E-B02D-C850287A9B62}", FALSE,
+        "WineASIO", "WineASIO Driver (slot 3)", ""
+    },
+    {
+        &CLSID_WineASIO_Slot4, "{FD369BB3-17E6-4D5E-974D-4C4BE588C4BF}", FALSE,
+        "WineASIO", "WineASIO Driver (slot 4)", ""
+    },
+    {
+        &CLSID_WineASIO_Slot5, "{B36DD156-CA72-4107-8C5B-609D4F1B355A}", FALSE,
+        "WineASIO", "WineASIO Driver (slot 5)", ""
+    },
+    {
+        &CLSID_WineASIO_Slot6, "{E2FC8848-FBDD-4D00-BD6B-E5669FF385FB}", FALSE,
+        "WineASIO", "WineASIO Driver (slot 6)", ""
+    },
+    {
+        &CLSID_WineASIO_Slot7, "{2EA6B5A4-5888-4EA6-AFDE-B723F7B245D1}", FALSE,
+        "WineASIO", "WineASIO Driver (slot 7)", ""
+    },
+    {
+        &CLSID_WineASIO_Slot8, "{9FAAC445-F86F-411A-B1B1-A0E14DFB868D}", FALSE,
+        "WineASIO", "WineASIO Driver (slot 8)", ""
     },
 };
+
+static void asio_device_key_name(size_t idx, char *buf, size_t len)
+{
+    if (idx == 0)
+        snprintf(buf, len, "WineASIO");
+    else
+        snprintf(buf, len, "WineASIO %u", (unsigned)idx);
+}
+
+static void read_device_string(HKEY key, const char *name, char *dst, size_t dstlen)
+{
+    DWORD size = (DWORD)dstlen;
+    DWORD type = 0;
+
+    dst[0] = '\0';
+    if (RegQueryValueExA(key, name, NULL, &type, (LPBYTE)dst, &size) == ERROR_SUCCESS &&
+        type == REG_SZ)
+        dst[dstlen - 1] = '\0';
+    else
+        dst[0] = '\0';
+}
+
+static void load_device_config(void)
+{
+    HKEY root, sub;
+    size_t i;
+
+    for (i = 1; i < MAX_ASIO_DEVICES; i++) {
+        WineAsioDevice *dev = &wineasio_devices[i];
+
+        dev->active = FALSE;
+        snprintf(dev->driver_name, sizeof(dev->driver_name), "WineASIO");
+        snprintf(dev->description, sizeof(dev->description), "WineASIO Driver (slot %u)",
+                 (unsigned)i);
+        dev->sink[0] = '\0';
+    }
+
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\WineASIO\\Devices", 0,
+                      KEY_READ, &root) != ERROR_SUCCESS)
+        return;
+
+    for (i = 1; i < MAX_ASIO_DEVICES; i++) {
+        char subname[16];
+        char device[256], description[256];
+
+        snprintf(subname, sizeof(subname), "%u", (unsigned)i);
+        if (RegOpenKeyExA(root, subname, 0, KEY_READ, &sub) != ERROR_SUCCESS)
+            continue;
+        read_device_string(sub, "Device", device, sizeof(device));
+        if (device[0]) {
+            read_device_string(sub, "Description", description, sizeof(description));
+            snprintf(wineasio_devices[i].sink, sizeof(wineasio_devices[i].sink), "%s", device);
+            if (description[0])
+                snprintf(wineasio_devices[i].description,
+                         sizeof(wineasio_devices[i].description), "%s", description);
+            else
+                snprintf(wineasio_devices[i].description,
+                         sizeof(wineasio_devices[i].description),
+                         "WineASIO Driver (slot %u)", (unsigned)i);
+            wineasio_devices[i].active = TRUE;
+        }
+        RegCloseKey(sub);
+    }
+    RegCloseKey(root);
+}
 
 #define UNIX_CALL(func, params) wine_unix_call(wineasio_unix_handle, unix_##func, params)
 
@@ -497,7 +599,10 @@ static void read_config(IWineASIO *This)
     size = GetEnvironmentVariableA("WINEASIO_CLIENT_NAME", str_value, sizeof(This->config.client_name));
     if (size > 0 && size < sizeof(This->config.client_name))
         strcpy(This->config.client_name, str_value);
-    /* Legacy output buffering option; ignored by the direct ALSA backend. */
+    /* Output buffering: 0 = the host's output leaves in the same audio backend cycle
+     * (the host must finish bufferSwitch() within one period), 1 or 2 = one or
+     * two periods of pipelining (more time for the host, more latency, both
+     * reported by GetLatencies). */
     env_number("WINEASIO_OUTPUT_BUFFERING", &This->config.output_buffering);
 
     if (This->config.output_buffering < 0 || This->config.output_buffering > 2)
@@ -628,6 +733,8 @@ static ULONG STDMETHODCALLTYPE Release(LPWINEASIO iface)
 }
 
 /* IASIO methods */
+static void set_pe_error(IWineASIO *This, LONG result);
+
 LONG STDMETHODCALLTYPE Init(LPWINEASIO iface, void *sysRef)
 {
     IWineASIO *This = (IWineASIO *)iface;
@@ -635,7 +742,7 @@ LONG STDMETHODCALLTYPE Init(LPWINEASIO iface, void *sysRef)
     
     /* Read config from registry */
     read_config(This);
-    if (This->device && This->device->sink) {
+    if (This->device && This->device->sink[0]) {
         strncpy(This->config.sink, This->device->sink, sizeof(This->config.sink) - 1);
         This->config.sink[sizeof(This->config.sink) - 1] = '\0';
     }
@@ -647,9 +754,11 @@ LONG STDMETHODCALLTYPE Init(LPWINEASIO iface, void *sysRef)
     UNIX_CALL(asio_init, &params);
     
     if (params.result != ASE_OK) {
+        set_pe_error(This, params.result);
         ERR("Unix init failed: %d\n", params.result);
         return 0;  /* ASIO Init returns 0 on failure */
     }
+    set_pe_error(This, ASE_OK);
     
     This->handle = params.handle;
     This->num_inputs = params.input_channels;
@@ -672,7 +781,36 @@ LONG STDMETHODCALLTYPE GetDriverVersion(LPWINEASIO iface)
 
 void STDMETHODCALLTYPE GetErrorMessage(LPWINEASIO iface, char *string)
 {
-    strcpy(string, "No error");
+    IWineASIO *This = (IWineASIO *)iface;
+    strcpy(string, This->error_message[0] ? This->error_message : "No error");
+}
+
+static void set_pe_error(IWineASIO *This, LONG result)
+{
+    if (result == ASE_OK) {
+        This->error_message[0] = '\0';
+        return;
+    }
+    switch (result) {
+    case ASE_NotPresent:
+        strcpy(This->error_message, "ALSA device unavailable or busy");
+        break;
+    case ASE_HWMalfunction:
+        strcpy(This->error_message, "ALSA hardware error or device lost; stop and restart playback");
+        break;
+    case ASE_NoClock:
+        strcpy(This->error_message, "Sample rate not supported by the ALSA device");
+        break;
+    case ASE_InvalidMode:
+        strcpy(This->error_message, "Invalid ASIO state for this operation");
+        break;
+    case ASE_InvalidParameter:
+        strcpy(This->error_message, "Invalid ASIO parameter");
+        break;
+    default:
+        snprintf(This->error_message, sizeof(This->error_message), "ASIO error %ld", result);
+        break;
+    }
 }
 
 LONG STDMETHODCALLTYPE Start(LPWINEASIO iface)
@@ -684,9 +822,11 @@ LONG STDMETHODCALLTYPE Start(LPWINEASIO iface)
     UNIX_CALL(asio_start, &params);
     
     if (params.result != ASE_OK) {
+        set_pe_error(This, params.result);
         ERR("Start failed: %ld\n", params.result);
         return params.result;
     }
+    set_pe_error(This, ASE_OK);
     
     /* Start callback thread — it will deliver the first bufferSwitch when
      * the audio backend callback fires. No manual priming needed; the old
@@ -810,7 +950,7 @@ LONG STDMETHODCALLTYPE SetSampleRate(LPWINEASIO iface, double sampleRate)
 
 LONG STDMETHODCALLTYPE GetClockSources(LPWINEASIO iface, void *clocks, LONG *numSources)
 {
-    /* We only have one clock source - the audio backend */
+    /* We only have one clock source - audio backend */
     if (numSources)
         *numSources = 0;
     
@@ -834,6 +974,11 @@ LONG STDMETHODCALLTYPE GetSamplePosition(LPWINEASIO iface, ASIOSamples *sPos, AS
         return ASE_InvalidParameter;
     
     UNIX_CALL(asio_get_sample_position, &params);
+    if (params.result != ASE_OK) {
+        set_pe_error(This, params.result);
+        return params.result;
+    }
+    set_pe_error(This, ASE_OK);
     
     sPos->hi = (LONG)(params.sample_position >> 32);
     sPos->lo = (LONG)(params.sample_position & 0xFFFFFFFF);
@@ -910,7 +1055,7 @@ LONG STDMETHODCALLTYPE CreateBuffers(LPWINEASIO iface, ASIOBufferInfo *bufferInf
      * 
      * Solution: Allocate buffers here on PE side using HeapAlloc(), which
      * guarantees 32-bit compatible addresses. Pass these pointers to Unix
-     * side for use in audio callbacks.
+     * side for use in the audio callback.
      */
     buffer_bytes = sizeof(int32_t) * bufferSize;  /* ASIO type is Int32LSB */
 
@@ -921,8 +1066,8 @@ LONG STDMETHODCALLTYPE CreateBuffers(LPWINEASIO iface, ASIOBufferInfo *bufferInf
     }
 
     /* Allocate one big block for all buffers: numChannels * 2 (double-buffer) * buffer_bytes.
-     * 64-byte alignment matches audio buffer alignment for optimal SSE/AVX memcpy
-     * in the realtime audio callback. */
+     * 64-byte alignment matches audio buffer alignment for optimal SSE/AVX
+     * copies in the realtime audio callback. */
     This->pe_audio_buffers = _aligned_malloc(numChannels * 2 * buffer_bytes, 64);
     if (This->pe_audio_buffers)
         memset(This->pe_audio_buffers, 0, numChannels * 2 * buffer_bytes);
@@ -1168,6 +1313,12 @@ static IClassFactoryImpl WINEASIO_CF[] = {
     { &CF_Vtbl, 1, &wineasio_devices[0] },
     { &CF_Vtbl, 1, &wineasio_devices[1] },
     { &CF_Vtbl, 1, &wineasio_devices[2] },
+    { &CF_Vtbl, 1, &wineasio_devices[3] },
+    { &CF_Vtbl, 1, &wineasio_devices[4] },
+    { &CF_Vtbl, 1, &wineasio_devices[5] },
+    { &CF_Vtbl, 1, &wineasio_devices[6] },
+    { &CF_Vtbl, 1, &wineasio_devices[7] },
+    { &CF_Vtbl, 1, &wineasio_devices[8] },
 };
 
 /*
@@ -1178,6 +1329,7 @@ HRESULT WINAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void **ppv)
     size_t i;
 
     DBG_STDERR(">>> DllGetClassObject called");
+    load_device_config();
 
     if (ppv == NULL)
         return E_INVALIDARG;
@@ -1188,7 +1340,7 @@ HRESULT WINAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void **ppv)
         return E_NOINTERFACE;
     
     for (i = 0; i < sizeof(wineasio_devices) / sizeof(wineasio_devices[0]); i++) {
-        if (IsEqualGUID(rclsid, wineasio_devices[i].clsid)) {
+        if (wineasio_devices[i].active && IsEqualGUID(rclsid, wineasio_devices[i].clsid)) {
             CF_AddRef((IClassFactory *)&WINEASIO_CF[i]);
             *ppv = &WINEASIO_CF[i];
             return S_OK;
@@ -1224,8 +1376,18 @@ HRESULT WINAPI DllRegisterServer(void)
     strcat(module_path, "\\");
     strcat(module_path, dll_name);
 
+    load_device_config();
+
     for (i = 0; i < sizeof(wineasio_devices) / sizeof(wineasio_devices[0]); i++) {
         const WineAsioDevice *dev = &wineasio_devices[i];
+        char key_name[32];
+
+        asio_device_key_name(i, key_name, sizeof(key_name));
+        if (!dev->active) {
+            snprintf(keypath, sizeof(keypath), "Software\\ASIO\\%s", key_name);
+            RegDeleteKeyA(HKEY_LOCAL_MACHINE, keypath);
+            continue;
+        }
 
         /* Register COM class under HKEY_CLASSES_ROOT\CLSID\{...} */
         snprintf(keypath, sizeof(keypath), "CLSID\\%s", dev->clsid_str);
@@ -1250,7 +1412,7 @@ HRESULT WINAPI DllRegisterServer(void)
         RegCloseKey(hkey);
 
         /* Register one ASIO driver entry per hardware device. */
-        snprintf(keypath, sizeof(keypath), "Software\\ASIO\\%s", dev->driver_name);
+        snprintf(keypath, sizeof(keypath), "Software\\ASIO\\%s", key_name);
         rc = RegCreateKeyExA(HKEY_LOCAL_MACHINE, keypath, 0, NULL, 0,
                              KEY_WRITE, NULL, &hkey, NULL);
         if (rc != ERROR_SUCCESS) {
@@ -1263,6 +1425,9 @@ HRESULT WINAPI DllRegisterServer(void)
                        strlen(dev->description) + 1);
         RegCloseKey(hkey);
     }
+
+    RegDeleteKeyA(HKEY_LOCAL_MACHINE, "Software\\ASIO\\WineASIO XMOS");
+    RegDeleteKeyA(HKEY_LOCAL_MACHINE, "Software\\ASIO\\WineASIO Behringer");
 
     return S_OK;
 }
@@ -1277,8 +1442,10 @@ HRESULT WINAPI DllUnregisterServer(void)
 
     for (i = 0; i < sizeof(wineasio_devices) / sizeof(wineasio_devices[0]); i++) {
         const WineAsioDevice *dev = &wineasio_devices[i];
+        char key_name[32];
 
-        snprintf(keypath, sizeof(keypath), "Software\\ASIO\\%s", dev->driver_name);
+        asio_device_key_name(i, key_name, sizeof(key_name));
+        snprintf(keypath, sizeof(keypath), "Software\\ASIO\\%s", key_name);
         RegDeleteKeyA(HKEY_LOCAL_MACHINE, keypath);
 
         snprintf(keypath, sizeof(keypath), "CLSID\\%s\\InprocServer32", dev->clsid_str);
@@ -1289,6 +1456,8 @@ HRESULT WINAPI DllUnregisterServer(void)
 
     /* Also remove the legacy single-device key. */
     RegDeleteKeyA(HKEY_LOCAL_MACHINE, "Software\\ASIO\\WineASIO");
+    RegDeleteKeyA(HKEY_LOCAL_MACHINE, "Software\\ASIO\\WineASIO XMOS");
+    RegDeleteKeyA(HKEY_LOCAL_MACHINE, "Software\\ASIO\\WineASIO Behringer");
 
     return S_OK;
 }

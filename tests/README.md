@@ -27,8 +27,8 @@ alsa_playback_test.exe [default|xmos|behringer] [rate] [milliseconds] [switch]
 ```
 
 - `default`: the standard `WineASIO` entry (system default sink)
-- `xmos`: `WineASIO XMOS` (`hw:CARD=X20,DEV=0` in the reference table)
-- `behringer`: `WineASIO Behringer` (`hw:CARD=CODEC,DEV=0` in the reference table)
+- `xmos`: the XMOS slot CLSID (slot 1 on the reference machine)
+- `behringer`: the Behringer slot CLSID (slot 2 on the reference machine)
 - `switch`: `Stop -> SetSampleRate -> Start` across 44100, 192000, 44100, 48000
 
-The device table is in `asio_pe.c`; adjust it for other hardware before running.
+Device slots are enumerated by `scripts/enumerate-alsa-devices.sh` and stored under `HKLM\Software\WineASIO\Devices`; the test host addresses the fixed slot CLSIDs directly.

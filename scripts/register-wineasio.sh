@@ -33,6 +33,13 @@ cp -f "$DLL" "$SYSTEM32/wineasio64.dll"
 export WINEPREFIX
 export WINEDLLPATH="$ROOT/dist/lib/wine"
 export WINEDEBUG=-all
+export WINE_BIN
+
+if [ "${WINEASIO_ENUMERATE_ALL:-0}" = "1" ]; then
+    "$ROOT/scripts/enumerate-alsa-devices.sh" --all
+else
+    "$ROOT/scripts/enumerate-alsa-devices.sh"
+fi
 
 "$WINE_BIN" regsvr32 /s wineasio64.dll
 "$WINE_BIN" reg query 'HKLM\Software\ASIO\WineASIO'

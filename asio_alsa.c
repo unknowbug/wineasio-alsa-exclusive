@@ -95,6 +95,7 @@ typedef struct {
     int hw_rates[MAX_RATES];
     int hw_rate_count;
     pid_t reserve_pid;
+    volatile LONG device_lost;
 } AsioStream;
 
 enum { Loaded = 0, Initialized, Prepared, Running };
@@ -181,6 +182,70 @@ static void stop_device_reservation(AsioStream *stream)
     }
 }
 
+static BOOL read_state_default_sink(char *sink, size_t sink_len)
+{
+    const char *xdg_state = getenv("XDG_STATE_HOME");
+    const char *home = getenv("HOME");
+    char path[PATH_MAX];
+    FILE *f;
+    char line[512];
+
+    if (xdg_state && xdg_state[0])
+        snprintf(path, sizeof(path), "%s/wireplumber/default-nodes", xdg_state);
+    else if (home && home[0])
+        snprintf(path, sizeof(path), "%s/.local/state/wireplumber/default-nodes", home);
+    else
+        return FALSE;
+
+    f = fopen(path, "r");
+    if (!f)
+        return FALSE;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "default.configured.audio.sink=", 30) != 0)
+            continue;
+        snprintf(sink, sink_len, "%.*s", (int)(sink_len - 1), line + 30);
+        sink[strcspn(sink, "\r\n")] = '\0';
+        fclose(f);
+        return sink[0] != '\0';
+    }
+    fclose(f);
+    return FALSE;
+}
+
+static BOOL read_sink_alsa_map(const char *sink, char *device, size_t device_len)
+{
+    const char *xdg_config = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    char path[PATH_MAX];
+    FILE *f;
+    char line[512];
+
+    if (xdg_config && xdg_config[0])
+        snprintf(path, sizeof(path), "%s/wineasio/pipewire-sink-map.conf", xdg_config);
+    else if (home && home[0])
+        snprintf(path, sizeof(path), "%s/.config/wineasio/pipewire-sink-map.conf", home);
+    else
+        return FALSE;
+
+    f = fopen(path, "r");
+    if (!f)
+        return FALSE;
+    while (fgets(line, sizeof(line), f)) {
+        char *sep = strchr(line, '|');
+        if (!sep)
+            continue;
+        *sep = '\0';
+        if (strcmp(line, sink) != 0)
+            continue;
+        snprintf(device, device_len, "%s", sep + 1);
+        device[strcspn(device, "\r\n")] = '\0';
+        fclose(f);
+        return device[0] != '\0';
+    }
+    fclose(f);
+    return FALSE;
+}
+
 /* Map the current PipeWire default sink to its ALSA card so the standard
  * WineASIO entry still follows the system default device, while remaining a
  * direct hw: stream. */
@@ -193,6 +258,14 @@ static void resolve_default_device(char *out, size_t out_size)
     BOOL in_sink = FALSE;
 
     snprintf(out, out_size, "default");
+    {
+        char state_sink[256], mapped[256];
+        if (read_state_default_sink(state_sink, sizeof(state_sink)) &&
+            read_sink_alsa_map(state_sink, mapped, sizeof(mapped))) {
+            snprintf(out, out_size, "%s", mapped);
+            return;
+        }
+    }
     f = popen("LC_ALL=C pactl get-default-sink 2>/dev/null", "r");
     if (!f)
         return;
@@ -372,6 +445,8 @@ static void *alsa_thread_proc(void *arg)
                         snd_pcm_wait(stream->pcm, 100);
                         continue;
                     }
+                    __atomic_store_n(&stream->device_lost, TRUE, __ATOMIC_RELEASE);
+                    __atomic_store_n(&stream->thread_stop, TRUE, __ATOMIC_RELEASE);
                     break;
                 }
                 if (n == 0)
@@ -467,14 +542,75 @@ static AsioStream *handle_to_stream(asio_handle h)
     return (AsioStream *)(UINT_PTR)h;
 }
 
+static int open_alsa_device(AsioStream *stream)
+{
+    int rate_candidates[] = { 44100, 48000, 96000, 88200, 176400, 192000, 32000, 384000 };
+    int i, rc, initial_rate = 0;
+    int card = card_index_from_device(stream->device);
+
+    if (stream->reserve_pid <= 0)
+        stream->reserve_pid = start_device_reservation(card);
+    for (i = 0; i < 40; i++) {
+        rc = snd_pcm_open(&stream->pcm, stream->device, SND_PCM_STREAM_PLAYBACK, 0);
+        if (rc == 0)
+            break;
+        if (rc != -EBUSY)
+            break;
+        usleep(50000);
+    }
+    if (rc < 0) {
+        ERR("ALSA open '%s' failed: %s\n", stream->device, snd_strerror(rc));
+        stop_device_reservation(stream);
+        return rc;
+    }
+    rc = choose_format(stream);
+    if (rc < 0) {
+        ERR("ALSA format/channel selection failed: %s\n", snd_strerror(rc));
+        snd_pcm_close(stream->pcm);
+        stream->pcm = NULL;
+        stop_device_reservation(stream);
+        return rc;
+    }
+
+    stream->hw_rate_count = 0;
+    for (i = 0; i < (int)(sizeof(rate_candidates) / sizeof(rate_candidates[0])); i++) {
+        int rate = rate_candidates[i];
+        if (configure_pcm(stream, rate, FALSE) == 0 &&
+            stream->hw_rate_count < MAX_RATES)
+            stream->hw_rates[stream->hw_rate_count++] = rate;
+    }
+    if (!stream->hw_rate_count) {
+        ERR("ALSA device '%s' has no usable rate\n", stream->device);
+        snd_pcm_close(stream->pcm);
+        stream->pcm = NULL;
+        stop_device_reservation(stream);
+        return -EINVAL;
+    }
+    if (stream->sample_rate > 0 &&
+        rate_list_contains(stream->hw_rates, stream->hw_rate_count, stream->sample_rate)) {
+        initial_rate = stream->sample_rate;
+    } else {
+        for (i = 0; i < stream->hw_rate_count; i++)
+            if (stream->hw_rates[i] == 48000) initial_rate = 48000;
+        if (!initial_rate) initial_rate = stream->hw_rates[0];
+    }
+    rc = configure_pcm(stream, initial_rate, TRUE);
+    if (rc < 0) {
+        ERR("ALSA initial configure failed: %s\n", snd_strerror(rc));
+        snd_pcm_close(stream->pcm);
+        stream->pcm = NULL;
+        stop_device_reservation(stream);
+        return rc;
+    }
+    __atomic_store_n(&stream->device_lost, FALSE, __ATOMIC_RELEASE);
+    return 0;
+}
+
 static NTSTATUS asio_init(void *args)
 {
     struct asio_init_params *params = args;
     AsioStream *stream;
-    int rate_candidates[] = { 44100, 48000, 96000, 88200, 176400, 192000, 32000, 384000 };
-    int i, rc;
-    int initial_rate = 0;
-    int card;
+    int rc;
 
     stream = calloc(1, sizeof(*stream));
     if (!stream) {
@@ -492,57 +628,12 @@ static NTSTATUS asio_init(void *args)
         snprintf(stream->device, sizeof(stream->device), "%s", params->config.sink);
     else
         resolve_default_device(stream->device, sizeof(stream->device));
-    card = card_index_from_device(stream->device);
-    stream->reserve_pid = start_device_reservation(card);
-    for (i = 0; i < 40; i++) {
-        rc = snd_pcm_open(&stream->pcm, stream->device, SND_PCM_STREAM_PLAYBACK, 0);
-        if (rc == 0)
-            break;
-        if (rc != -EBUSY)
-            break;
-        usleep(50000);
-    }
+    rc = open_alsa_device(stream);
     if (rc < 0) {
-        ERR("ALSA open '%s' failed: %s\n", stream->device, snd_strerror(rc));
-        stop_device_reservation(stream);
+        free(stream->alsa_buf);
         free(stream);
-        params->result = ASE_NotPresent;
-        return STATUS_SUCCESS;
-    }
-    rc = choose_format(stream);
-    if (rc < 0) {
-        ERR("ALSA format/channel selection failed: %s\n", snd_strerror(rc));
-        snd_pcm_close(stream->pcm);
-        stop_device_reservation(stream);
-        free(stream);
-        params->result = ASE_HWMalfunction;
-        return STATUS_SUCCESS;
-    }
-
-    for (i = 0; i < (int)(sizeof(rate_candidates) / sizeof(rate_candidates[0])); i++) {
-        int rate = rate_candidates[i];
-        if (configure_pcm(stream, rate, FALSE) == 0 &&
-            stream->hw_rate_count < MAX_RATES)
-            stream->hw_rates[stream->hw_rate_count++] = rate;
-    }
-    if (!stream->hw_rate_count) {
-        ERR("ALSA device '%s' has no usable rate\n", stream->device);
-        snd_pcm_close(stream->pcm);
-        stop_device_reservation(stream);
-        free(stream);
-        params->result = ASE_HWMalfunction;
-        return STATUS_SUCCESS;
-    }
-    for (i = 0; i < stream->hw_rate_count; i++)
-        if (stream->hw_rates[i] == 48000) initial_rate = 48000;
-    if (!initial_rate) initial_rate = stream->hw_rates[0];
-    rc = configure_pcm(stream, initial_rate, TRUE);
-    if (rc < 0) {
-        ERR("ALSA initial configure failed: %s\n", snd_strerror(rc));
-        snd_pcm_close(stream->pcm);
-        stop_device_reservation(stream);
-        free(stream);
-        params->result = ASE_HWMalfunction;
+        params->result = (rc == -EBUSY || rc == -ENODEV) ? ASE_NotPresent
+                                                          : ASE_HWMalfunction;
         return STATUS_SUCCESS;
     }
 
@@ -608,6 +699,20 @@ static NTSTATUS asio_start(void *args)
         params->result = ASE_InvalidMode;
         return STATUS_SUCCESS;
     }
+    if (__atomic_load_n(&stream->device_lost, __ATOMIC_ACQUIRE) || !stream->pcm) {
+        if (stream->pcm) {
+            snd_pcm_close(stream->pcm);
+            stream->pcm = NULL;
+        }
+        stop_device_reservation(stream);
+        if (open_alsa_device(stream) < 0) {
+            free(stream->alsa_buf);
+            stream->alsa_buf = NULL;
+            stream->alsa_buf_size = 0;
+            params->result = ASE_HWMalfunction;
+            return STATUS_SUCCESS;
+        }
+    }
     if (snd_pcm_prepare(stream->pcm) < 0) {
         params->result = ASE_HWMalfunction;
         return STATUS_SUCCESS;
@@ -646,12 +751,21 @@ static NTSTATUS asio_stop(void *args)
     __atomic_store_n(&stream->thread_stop, TRUE, __ATOMIC_RELEASE);
     __atomic_store_n(&stream->host_attached, FALSE, __ATOMIC_RELEASE);
     wake_rt_thread(stream);
-    snd_pcm_drop(stream->pcm);
+    if (stream->pcm)
+        snd_pcm_drop(stream->pcm);
     if (stream->thread_started) {
         pthread_join(stream->audio_thread, NULL);
         stream->thread_started = FALSE;
     }
-    snd_pcm_prepare(stream->pcm);
+    if (__atomic_load_n(&stream->device_lost, __ATOMIC_ACQUIRE)) {
+        if (stream->pcm) {
+            snd_pcm_close(stream->pcm);
+            stream->pcm = NULL;
+        }
+        stop_device_reservation(stream);
+    } else if (stream->pcm) {
+        snd_pcm_prepare(stream->pcm);
+    }
     params->result = ASE_OK;
     return STATUS_SUCCESS;
 }
@@ -843,6 +957,10 @@ static NTSTATUS asio_get_sample_position(void *args)
     AsioStream *stream = handle_to_stream(params->handle);
 
     if (!stream) { params->result = ASE_InvalidParameter; return STATUS_SUCCESS; }
+    if (__atomic_load_n(&stream->device_lost, __ATOMIC_ACQUIRE)) {
+        params->result = ASE_HWMalfunction;
+        return STATUS_SUCCESS;
+    }
     params->sample_position = __atomic_load_n(&stream->sample_position, __ATOMIC_RELAXED);
     params->system_time = __atomic_load_n(&stream->system_time, __ATOMIC_RELAXED);
     params->result = ASE_OK;

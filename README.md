@@ -19,17 +19,35 @@ Foobar2000 / ASIO host
 
 `pw-reserve` is a device-reservation helper only. It never carries or processes audio samples.
 
-## Current reference configuration
+## Device discovery and configuration
 
-The ASIO device table in `asio_pe.c` is configured for this reference workstation:
+`scripts/enumerate-alsa-devices.sh` enumerates ALSA playback devices from
+`/proc/asound` (USB-Audio cards by default; `--all` for every card). It writes:
 
-| ASIO name | CLSID | Target |
-|---|---|---|
-| `WineASIO` | `{48D0C522-BFCC-45CC-8B84-17F25F33E6E8}` | System default sink (mapped to its ALSA card when it has one) |
-| `WineASIO XMOS` | `{81CDD6CE-CFEA-4EEA-B6F1-88FC0CECCE02}` | `hw:CARD=X20,DEV=0` |
-| `WineASIO Behringer` | `{8F2F1492-C427-4D04-BD21-22F2088E1268}` | `hw:CARD=CODEC,DEV=0` |
+```text
+HKLM\Software\WineASIO\Devices\<slot>
+    Name         card/device name
+    Description  friendly ASIO name
+    Device       hw:CARD=...,DEV=...
+```
 
-Edit the `wineasio_devices[]` table in `asio_pe.c` to match other cards. Generic card enumeration is proposed in [docs/UPSTREAM_RFC.md](docs/UPSTREAM_RFC.md) and is outside the scope of this reference implementation.
+`asio_pe.c` exposes eight fixed slot CLSIDs plus the standard `WineASIO`
+entry. The stable `card:device -> slot` mapping is stored in
+`${XDG_CONFIG_HOME:-$HOME/.config}/wineasio/slots.conf`, so a card keeps its
+ASIO slot across unplug/replug. The registry ASIO key names are `WineASIO` and
+`WineASIO 1` ... `WineASIO 8`; the displayed description contains the actual
+card name.
+
+The standard `WineASIO` entry follows the system default sink. The backend
+first reads WirePlumber's `default-nodes` state file and the sink-to-ALSA map
+written by the enumeration script (`pipewire-sink-map.conf`), and falls back to
+`pactl` only when that state is absent. A default sink with no ALSA card (for
+example Bluetooth) falls back to the shared ALSA `default` PCM.
+
+After upgrading from an earlier build with the hardcoded `WineASIO XMOS` /
+`WineASIO Behringer` keys, reselect the ASIO device once in the host. A newly
+plugged card appears after re-running `scripts/register-wineasio.sh` and
+restarting the host.
 
 ## Verified behavior
 
@@ -37,7 +55,9 @@ Edit the `wineasio_devices[]` table in `asio_pe.c` to match other cards. Generic
 - PCM2902 / Behringer: `S16_LE`, `48000` verified; `CanSampleRate(192000)` and `SetSampleRate(192000)` return `ASE_NoClock`.
 - Stop -> SetSampleRate -> Start cycles across `44100/192000/44100/48000` complete with a measured 0 ms Start call.
 - While an ASIO stream owns a card, `org.freedesktop.ReserveDevice1.AudioN` is held by `pw-reserve` and the card disappears from PipeWire; on driver exit WirePlumber reacquires it and the card reappears.
-- Default sink mapping reads `pactl get-default-sink` and `pactl list sinks`. A default device with no `alsa.card` (for example Bluetooth) falls back to the ALSA `default` device, which is shared.
+- Dynamic registration: XMOS and the PCM2902 are discovered as slots 1 and 2; the ASIO registry keys are `WineASIO 1` and `WineASIO 2` with card-specific descriptions.
+- Default sink mapping was verified from a WirePlumber `default-nodes` state file plus the generated sink map, with `pactl` absent from that path.
+- Device loss sets `device_lost`; `Stop` closes the PCM and releases the reservation, and the next `Start` reopens and re-reserves the device. `GetErrorMessage` returns a concrete message for unavailable/hardware errors.
 
 ## Limitations
 
@@ -46,6 +66,7 @@ Edit the `wineasio_devices[]` table in `asio_pe.c` to match other cards. Generic
 - ASIO sample type is `Int32LSB`; the Unix side copies int32 directly to `S32_LE` for XMOS and shifts int32 to `S16_LE` for the PCM2902. There is no resampling.
 - Linux x86_64 Wine 11 PE-only/WoW64 layout is the tested target.
 - `pw-reserve` is optional at build time. When it is absent, direct `hw:` access still works if PipeWire/WirePlumber has released the card; otherwise open fails with `EBUSY`.
+- Newly plugged/unplugged cards require re-running the enumeration/registration script and restarting the host to refresh the ASIO device list. The active device itself is reopened on the next Start after a loss.
 
 ## Build
 
@@ -76,6 +97,9 @@ Register into a prefix:
 WINEPREFIX=/path/to/prefix bash scripts/register-wineasio.sh
 ```
 
+The registration script runs `scripts/enumerate-alsa-devices.sh` before
+`regsvr32`. Set `WINEASIO_ENUMERATE_ALL=1` to include non-USB ALSA cards.
+
 Run an application with the staged loader path:
 
 ```sh
@@ -83,7 +107,10 @@ export WINEPREFIX=/path/to/prefix
 export WINEDLLPATH="$PWD/dist/lib/wine"
 ```
 
-Select the standard ASIO output plugin in the host and choose `WineASIO XMOS` or `WineASIO Behringer` for direct hardware access.
+Select the standard ASIO output plugin in the host and choose the entry whose
+description shows the target card (for example `WineASIO Driver (XMOS USB Audio
+2.0)`). The registry slot key is stable; the friendly description follows the
+enumerated card.
 
 ## Test
 
