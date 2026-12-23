@@ -125,7 +125,7 @@ WINEDEBUG=-all \
 wine tests/alsa_playback_test.exe default 48000 2000
 ```
 
-The test tone is intentionally -30 dBFS. The RT scheduling path is active only when the process has RLIMIT_RTPRIO permission; otherwise it keeps the normal priority. Keep test output attenuated. `default` uses the standard WineASIO entry and works on any enumerated system; `xmos` and `behringer` are reference-machine aliases. Arguments:
+The test tone is intentionally -30 dBFS. The RT scheduling path is active only when the process has RLIMIT_RTPRIO permission; otherwise it keeps the normal priority. See [docs/SYSTEM_TUNING.md](docs/SYSTEM_TUNING.md) for realtime limits, RT throttling, CPU/USB power, and IRQ guidance. Keep test output attenuated. `default` uses the standard WineASIO entry and works on any enumerated system; `xmos` and `behringer` are reference-machine aliases. Arguments:
 
 ```text
 alsa_playback_test.exe [default|xmos|behringer] [rate] [milliseconds] [switch]
