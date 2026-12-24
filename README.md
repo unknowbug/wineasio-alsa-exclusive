@@ -68,7 +68,7 @@ restarting the host.
 - Dynamic registration: XMOS and the PCM2902 are discovered as slots 1 and 2; the ASIO registry keys are `WineASIO 1` and `WineASIO 2` with card-specific descriptions.
 - Default sink mapping was verified from a WirePlumber `default-nodes` state file plus the generated sink map, with `pactl` absent from that path.
 - Device loss sets `device_lost`; `Stop` closes the PCM and releases the reservation, and the next `Start` reopens and re-reserves the device. `GetErrorMessage` returns a concrete message for unavailable/hardware errors.
-- BlueALSA Bluetooth (experimental): Shure BT2 verified as `S16_LE`, SBC, 44.1/48 kHz; a second client gets `EBUSY`. Stop/Start within the grace reuses the A2DP transport; a long idle or process exit returns the card to WirePlumber.
+- BlueALSA Bluetooth (experimental): Shure BT2 verified as `S16_LE`, SBC; a second client gets `EBUSY`. The ASIO endpoint is fixed to `WINEASIO_BT_RATE` (default `48000`); the driver does no resampling, so Foobar's DSP resampler is required for other source rates. Stop/Start within the grace reuses the A2DP transport; a long idle or process exit returns the card to WirePlumber.
 
 ## Optional tuning: CPU governor
 

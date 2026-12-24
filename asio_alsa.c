@@ -221,40 +221,25 @@ static int btctl_run(const char *arg1, const char *arg2, const char *arg3)
     return 0;
 }
 
-static BOOL bt_read_state_rate(int *rate)
+static int bt_fixed_rate(void)
 {
-    const char *xdg = getenv("XDG_CONFIG_HOME");
-    const char *home = getenv("HOME");
-    char path[PATH_MAX], line[256];
-    FILE *f;
+    const char *env = getenv("WINEASIO_BT_RATE");
+    long rate = 48000;
 
-    if (!rate)
-        return FALSE;
-    if (xdg && xdg[0])
-        snprintf(path, sizeof(path), "%s/wineasio/bluealsa-state.env", xdg);
-    else if (home && home[0])
-        snprintf(path, sizeof(path), "%s/.config/wineasio/bluealsa-state.env", home);
-    else
-        return FALSE;
-    f = fopen(path, "r");
-    if (!f)
-        return FALSE;
-    while (fgets(line, sizeof(line), f)) {
-        if (sscanf(line, "rate=%d", rate) == 1) {
-            fclose(f);
-            return *rate > 0;
-        }
+    if (env && env[0]) {
+        char *end = NULL;
+        long parsed = strtol(env, &end, 10);
+        if (end && *end == '\0' && parsed >= 8000 && parsed <= 192000)
+            rate = parsed;
     }
-    fclose(f);
-    return FALSE;
+    return (int)rate;
 }
 
 static int btctl_acquire(AsioStream *stream)
 {
     if (btctl_run("acquire", stream->bt_mac, NULL) < 0)
         return -1;
-    if (!bt_read_state_rate(&stream->bt_rate))
-        return -1;
+    stream->bt_rate = bt_fixed_rate();
     stream->sample_rate = stream->bt_rate;
     stream->bt_acquired = TRUE;
     return 0;

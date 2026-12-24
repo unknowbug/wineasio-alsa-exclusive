@@ -12,6 +12,10 @@ endpoint, not a bit-perfect or USB-level direct path.
   Bluetooth graph.  BlueALSA's default single-client PCM gives `EBUSY` to a
   second client, so this has the "exclusive endpoint" behaviour of WASAPI
   Exclusive.
+- The endpoint has one fixed rate, selected by `WINEASIO_BT_RATE` (default
+  `48000`).  WineASIO does not resample.  Enable Foobar's DSP resampler (or
+  another player-side resampler) if the source rate differs; `CanSampleRate`
+  accepts only the fixed endpoint rate and returns `ASE_NoClock` otherwise.
 - A2DP encoding, BlueZ and the Bluetooth link remain in the path.  The result
   is lossy and is not a replacement for wired ALSA `hw:` output.
 - On Stop, WineASIO closes the PCM but keeps the BlueALSA/A2DP ownership for a
@@ -75,16 +79,18 @@ HKLM\Software\WineASIO\Devices\<slot>
 ```
 
 The helper state is written to
-`~/.config/wineasio/bluealsa-state.{json,env}`.  The `.env` file is read by
-the Unix backend to learn the A2DP transport's current rate.  BlueALSA
-negotiates a transport rate with the device; WineASIO exposes that acquired
-rate as the endpoint's supported rate.  Do not treat the PCM as a fixed
-48 kHz device.
+`~/.config/wineasio/bluealsa-state.{json,env}` for diagnostics and for the
+helper's own grace/release handling.  The WineASIO endpoint uses the fixed
+`WINEASIO_BT_RATE` (default `48000`), not the helper's observed transport
+rate.  BlueALSA is asked to configure the PCM at that fixed rate when the
+ASIO stream starts.  Different Foobar track rates therefore require the
+player's resampler; the driver does no hidden resampling.
 
 Useful environment variables:
 
 ```text
 WINEASIO_BT_IDLE_MS    Stop grace in milliseconds (default 2000)
+WINEASIO_BT_RATE       Fixed endpoint rate (default 48000; e.g. 44100)
 WINEASIO_BTCTL         Override the helper path (development/testing)
 ```
 
@@ -98,8 +104,10 @@ Manual control:
 
 ## Measured on the development machine (Shure BT2)
 
-- BlueALSA PCM: `S16_LE`, SBC, current transport 44.1/48 kHz.
+- BlueALSA PCM: `S16_LE`, SBC; the endpoint is fixed to `48000` by default.
 - Second client opening the same PCM: `EBUSY`.
+- `SetSampleRate(44100)` on the fixed-48000 endpoint returns `ASE_NoClock`
+  (-995); Foobar's resampler must be enabled for 44.1 kHz sources.
 - Acquire (WirePlumber -> BlueALSA): about 1.2 s, including the A2DP
   transport setup.
 - Stop -> Start inside the grace: about 60–90 ms, no A2DP reconnect.
@@ -113,10 +121,10 @@ Manual control:
 - The A2DP transport is lossy; this cannot be bit-perfect.
 - BlueALSA's single-client rule is a daemon resource limit, not a formal
   ALSA exclusive-mode API; it is operationally equivalent for our purpose.
-- The negotiated A2DP sampling rate is the endpoint's rate.  Changing the
-  transport rate at runtime is not always accepted by the device; the current
-  prototype exposes the acquired transport rate rather than pretending the
-  PCM supports every rate.
+- The endpoint is fixed to `WINEASIO_BT_RATE`; the driver does no resampling.
+  The user/player must resample before ASIO.  Changing the A2DP transport rate
+  at runtime remains device/BlueZ dependent and is not part of the seamless
+  path.
 - Stop grace trades a faster return to PipeWire against no reconnect on track
   changes.  Tune `WINEASIO_BT_IDLE_MS`.
 - If another application needs Bluetooth while the grace is active, it waits
