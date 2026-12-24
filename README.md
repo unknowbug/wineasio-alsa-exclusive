@@ -1,5 +1,7 @@
 # WineASIO ALSA Exclusive
 
+中文说明：[README.zh-CN.md](README.zh-CN.md)
+
 A standalone WineASIO fork with a **direct ALSA hardware backend** for Wine 11's PE + unixlib architecture.
 
 The Windows ASIO side stays in `wineasio64.dll`; the Unix side opens an ALSA `hw:` device directly with `snd_pcm_open()`. There is no JACK server and no PipeWire-JACK server in the audio path. `SetSampleRate()` reconfigures ALSA `hw_params`, and an optional `pw-reserve` helper asks PipeWire/WirePlumber to release the card while ASIO owns it.
@@ -81,7 +83,7 @@ restarting the host.
 - XMOS USB Audio 2.0: `S32_LE`, `44100` and `192000` verified; ALSA `hw_params` shows the requested rate and the stream runs.
 - PCM2902 / Behringer: `S16_LE`, `48000` verified; `CanSampleRate(192000)` and `SetSampleRate(192000)` return `ASE_NoClock`.
 - Stop -> SetSampleRate -> Start cycles across `44100/192000/44100/48000` complete with a measured 0 ms Start call.
-- The ALSA audio thread requests `SCHED_FIFO` priority 80 when permitted and falls back to the inherited `nice` level; the PE callback thread stays nice -10. The audio buffer is mlcked and prefaulted; `snd_pcm_sw_params` uses `avail_min=period` and `start_threshold=buffer-period`; xrun counts are reported at Stop.
+- The ALSA audio thread requests `SCHED_FIFO` priority 80 by default (`rt_priority` in `settings.conf`) when permitted and falls back to the inherited `nice` level; the PE callback thread stays nice -10. The audio buffer is mlcked and prefaulted; `snd_pcm_sw_params` uses `avail_min=period` and `start_threshold=buffer-period`; xrun counts are reported at Stop.
 - While an ASIO stream owns a card, `org.freedesktop.ReserveDevice1.AudioN` is held by `pw-reserve` and the card disappears from PipeWire; on driver exit WirePlumber reacquires it and the card reappears.
 - Dynamic registration: XMOS and the PCM2902 are discovered as slots 1 and 2; the ASIO registry keys are `WineASIO 1` and `WineASIO 2` with card-specific descriptions.
 - Default sink mapping was verified from a WirePlumber `default-nodes` state file plus the generated sink map, with `pactl` absent from that path.
@@ -135,7 +137,7 @@ Trust your own ears first.
 ## Limitations
 
 - Stereo playback only (`2` outputs, `0` inputs).
-- Preferred ALSA period size `256` frames and `4` periods; the backend falls back to the nearest device-supported values and reports the actual sizes to the ASIO host.
+- Preferred ALSA period size is `256` frames and `4` periods by default; both are configurable in `settings.conf` (`period_frames`, `periods`). The backend falls back to the nearest device-supported values and reports the actual sizes to the ASIO host; BlueALSA has a 10 ms minimum period (441 frames at 44.1 kHz).
 - ASIO sample type is `Int32LSB`; the Unix side converts int32 to the highest device-supported format in the order `S32_LE`, `S24_3LE`, `S24_LE`, `S16_LE`. There is no resampling, mixing, volume processing, or dither.
 - Linux x86_64 Wine 11 PE-only/WoW64 layout is the tested target.
 - `pw-reserve` is optional at build time. When it is absent, direct `hw:` access still works if PipeWire/WirePlumber has released the card; otherwise open fails with `EBUSY`.
