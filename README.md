@@ -4,7 +4,14 @@ A standalone WineASIO fork with a **direct ALSA hardware backend** for Wine 11's
 
 The Windows ASIO side stays in `wineasio64.dll`; the Unix side opens an ALSA `hw:` device directly with `snd_pcm_open()`. There is no JACK server and no PipeWire-JACK server in the audio path. `SetSampleRate()` reconfigures ALSA `hw_params`, and an optional `pw-reserve` helper asks PipeWire/WirePlumber to release the card while ASIO owns it.
 
-This repository is a clean extraction of the Wine 11 PE/unixlib work maintained in `giang17/wineasio` v1.6.3 (itself based on WineASIO). It removes the JACK/PipeWire-JACK backend from the standalone build.
+This repository is a clean extraction of the Wine 11 PE/unixlib work maintained in [`giang17/wineasio`](https://github.com/giang17/wineasio) v1.6.3 (itself based on [WineASIO](https://github.com/wineasio/wineasio)). It removes the JACK/PipeWire-JACK backend from the standalone build.
+
+## Project links
+
+- This repository: [unknowbug/wineasio-alsa-exclusive](https://github.com/unknowbug/wineasio-alsa-exclusive)
+- Active control panel documentation: [docs/CONTROL_PANEL.md](docs/CONTROL_PANEL.md)
+- Bluetooth/BlueALSA documentation: [docs/BLUETOOTH.md](docs/BLUETOOTH.md)
+- Upstream Wine 11 PE/unixlib work: [giang17/wineasio](https://github.com/giang17/wineasio)
 
 ## Audio path
 
