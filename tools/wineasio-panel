@@ -54,19 +54,41 @@ def available_governors():
 
 def status_text():
     s = load_settings()
-    lines = []
-    for k in DEFAULTS:
-        lines.append(f"{k}={s[k]}")
     rc, sink, _ = run(["pactl", "get-default-sink"], timeout=5)
-    lines.append(f"default_sink={sink if rc == 0 else '?'}")
-    lines.append(f"governor={governor_summary()}")
-    lines.append(f"sched_rt_runtime_us={read_file('/proc/sys/kernel/sched_rt_runtime_us')}")
     _, wp, _ = run(["systemctl", "--user", "is-active", "wireplumber@bluetooth"], timeout=5)
     _, ba, _ = run(["systemctl", "is-active", "bluealsa"], timeout=5)
-    lines.append(f"wireplumber@bluetooth={wp or '?'}")
-    lines.append(f"bluealsa={ba or '?'}")
-    rc, pcms, _ = run(["bluealsa-cli", "list-pcms"], timeout=5)
-    lines.append("bluealsa_pcms=" + (pcms.replace("\n", ",") if rc == 0 else "(unavailable)"))
+    rc2, pcms, _ = run(["bluealsa-cli", "list-pcms"], timeout=5)
+    lines = []
+    lines.append(f"默认 sink: {sink if rc == 0 else '?'}")
+    lines.append(f"蓝牙状态: WirePlumber={wp or '?'}  BlueALSA={ba or '?'}")
+    lines.append("BlueALSA PCM: " + (pcms.replace("\n", ", ") if rc2 == 0 and pcms else "(无)"))
+    lines.append(f"CPU governor: {governor_summary()}")
+    lines.append(f"sched_rt_runtime_us: {read_file('/proc/sys/kernel/sched_rt_runtime_us')}")
+    lines.append("当前设置: " + ", ".join(f"{k}={s[k]}" for k in DEFAULTS))
+    return "\n".join(lines)
+
+
+def diagnostic_text():
+    s = load_settings()
+    lines = ["# WineASIO diagnostics", ""]
+    lines.append("[settings]")
+    for k in DEFAULTS:
+        lines.append(f"{k}={s[k]}")
+    lines.append("")
+    for title, argv in [
+        ("pactl list sinks short", ["pactl", "list", "sinks", "short"]),
+        ("systemctl --user is-active wireplumber@bluetooth", ["systemctl", "--user", "is-active", "wireplumber@bluetooth"]),
+        ("systemctl is-active bluealsa", ["systemctl", "is-active", "bluealsa"]),
+        ("bluealsa-cli status", ["bluealsa-cli", "status"]),
+        ("bluealsa-cli -v list-pcms", ["bluealsa-cli", "-v", "list-pcms"]),
+    ]:
+        rc, out, err = run(argv, timeout=8)
+        lines.append(f"[{title}] rc={rc}")
+        if out:
+            lines.append(out)
+        if err:
+            lines.append(err)
+        lines.append("")
     return "\n".join(lines)
 
 
@@ -268,9 +290,8 @@ class Panel:
         return box
 
     def refresh(self):
-        st = status_text()
-        self.status_label.set_text(st)
-        self.diag.get_buffer().set_text(st)
+        self.status_label.set_text(status_text())
+        self.diag.get_buffer().set_text(diagnostic_text())
 
     def run(self):
         self.win.show_all()
