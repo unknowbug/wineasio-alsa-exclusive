@@ -184,6 +184,7 @@ governor 控制的是 CPU 频率/电压/功耗，不是线程优先级、采样�
   释放了卡，直接 `hw:` 访问仍可工作；否则 open 会返回 `EBUSY`。
 - 新插拔有线卡需要重新运行枚举/注册脚本并重启宿主。正在使用的设备在
   丢失后会在下一次 `Start` 重新打开。
+- Wine 11.0 的 bug 59329（`std::rethrow_exception`）会在 Foobar2000 的播放错误路径上造成崩溃；设置 `WINEDLLOVERRIDES="MSVCP140=n"` 使用应用目录里的原生 MSVCP140，或换用包含修复的 Wine。
 - BlueALSA helper 原型通过 `sudo -n systemctl` 管理系统服务；控制面板的系统
   页通过 `pkexec` 调用 `wineasio-admin`。生产安装可以替换为 system service
   或更窄的 polkit 规则。

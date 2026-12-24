@@ -142,6 +142,7 @@ Trust your own ears first.
 - Linux x86_64 Wine 11 PE-only/WoW64 layout is the tested target.
 - `pw-reserve` is optional at build time. When it is absent, direct `hw:` access still works if PipeWire/WirePlumber has released the card; otherwise open fails with `EBUSY`.
 - Newly plugged/unplugged cards require re-running the enumeration/registration script and restarting the host to refresh the ASIO device list. The active device itself is reopened on the next Start after a loss.
+- On Wine 11.0, Foobar2000 can crash after a playback error because of Wine bug 59329 (`std::rethrow_exception`). Set `WINEDLLOVERRIDES="MSVCP140=n"` (the app-local native MSVCP140) or use a Wine build containing the fix.
 
 ## Build
 
