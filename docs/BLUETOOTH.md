@@ -3,6 +3,7 @@
 Status: experimental, working on the development machine with a Shure BT2.
 This is the Linux analogue of Windows WASAPI Exclusive on a Bluetooth
 endpoint, not a bit-perfect or USB-level direct path.
+Upstream BlueALSA project: [arkq/bluez-alsa](https://github.com/arkq/bluez-alsa).
 
 ## Goal
 

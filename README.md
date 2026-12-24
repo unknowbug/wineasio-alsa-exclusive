@@ -12,6 +12,7 @@ This repository is a clean extraction of the Wine 11 PE/unixlib work maintained 
 - Active control panel documentation: [docs/CONTROL_PANEL.md](docs/CONTROL_PANEL.md)
 - Bluetooth/BlueALSA documentation: [docs/BLUETOOTH.md](docs/BLUETOOTH.md)
 - Upstream Wine 11 PE/unixlib work: [giang17/wineasio](https://github.com/giang17/wineasio)
+- BlueALSA upstream: [arkq/bluez-alsa](https://github.com/arkq/bluez-alsa)
 
 ## Audio path
 
