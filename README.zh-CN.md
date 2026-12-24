@@ -269,3 +269,5 @@ WineASIO 库使用 LGPL-2.1；原始 GUI 许可证见 `COPYING.GUI`（GPL-2.0）
 
 给 WineASIO 维护者的集成理由、建议接入点和开放问题见
 [docs/UPSTREAM_RFC.md](docs/UPSTREAM_RFC.md)。
+
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)

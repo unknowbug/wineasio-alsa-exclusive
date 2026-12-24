@@ -214,3 +214,5 @@ The WineASIO library is LGPL-2.1; the original GUI license is included as `COPYI
 ## Upstream discussion
 
 The rationale, proposed integration points, and open questions for the WineASIO maintainers are in [docs/UPSTREAM_RFC.md](docs/UPSTREAM_RFC.md).
+
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
