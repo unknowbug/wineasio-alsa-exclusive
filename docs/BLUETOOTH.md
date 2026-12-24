@@ -117,9 +117,14 @@ Manual control:
   transport setup.
 - Stop -> Start inside the grace: about 60–90 ms, no A2DP reconnect.
 - Release (BlueALSA -> WirePlumber/PipeWire): typically 3–4 s when WirePlumber
-  re-registers A2DP; if the card falls back to HFP, the helper reconnects the
-  device and may take longer.  This provider hand-back is the main latency
-  limitation of route A.
+  re-registers A2DP.  The helper requests the remote A2DP profile through
+  BlueZ `Device1.ConnectProfile` and waits for WirePlumber's A2DP sink; it does
+  not drop and reconnect an already connected headset.  A reconnect remains a
+  last-resort fallback when a device refuses the profile switch.
+- Release is serialized with a lock and clears the stop token before switching
+  services.  `asio_stop()`'s delayed release and `asio_exit()`'s immediate
+  release therefore cannot both run the stop/restart cycle concurrently; that
+  race previously produced duplicate connection notifications.
 
 ## Limits
 
