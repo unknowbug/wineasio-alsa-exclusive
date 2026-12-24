@@ -11,12 +11,45 @@ It is intentionally run as the desktop user.  System service operations use
 later without changing the WineASIO-side socket protocol.
 """
 
+import fcntl
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+
+A2DP_SINK_UUID = "0000110b-0000-1000-8000-00805f9b34fb"
+
+
+def trace(message):
+    path = os.environ.get("WINEASIO_BTCTL_LOG")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            ms = int(time.time() * 1000) % 1000
+            f.write(f"{time.strftime('%H:%M:%S')}.{ms:03d} {message}\n")
+    except OSError:
+        pass
+
+
+def connect_a2dp_profile(mac):
+    """Ask BlueZ to bring up the remote A2DP Sink profile.
+
+    This reuses an existing ACL connection when possible and avoids the
+    explicit disconnect/connect cycle that older helper versions performed
+    before every BlueALSA acquisition.
+    """
+    path = "/org/bluez/hci0/dev_" + mac.replace(":", "_")
+    rc, out, err = run([
+        "dbus-send", "--system", "--print-reply",
+        "--dest=org.bluez", path,
+        "org.bluez.Device1.ConnectProfile",
+        f"string:{A2DP_SINK_UUID}",
+    ], timeout=12)
+    trace(f"ConnectProfile rc={rc} {err.strip()}")
+    return rc == 0
 
 
 def config_dir():
@@ -145,6 +178,17 @@ def wait_a2dp_sink(mac, timeout=10.0):
     return False
 
 
+def wait_bluez_card(mac, timeout=3.0):
+    needle = "bluez_card." + mac_slug(mac)
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        rc, out, _ = run(["pactl", "list", "cards", "short"])
+        if rc == 0 and any(needle in line for line in out.splitlines()):
+            return True
+        time.sleep(0.2)
+    return False
+
+
 def read_state():
     try:
         with open(state_path(), "r", encoding="utf-8") as f:
@@ -214,39 +258,33 @@ def acquire(mac):
     had_wp = active("wireplumber@bluetooth")
     if had_wp:
         user_systemctl("stop", "wireplumber@bluetooth")
-    # Recreate the A2DP transport cleanly: drop the old connection, start
-    # BlueALSA (which registers the A2DP profile), then reconnect.  Waiting
-    # for bluetoothctl connect to exit can block for many seconds even after
-    # the PCM is usable, so start it in the background and poll the PCM.
-    if connected(mac):
-        run(["bluetoothctl", "disconnect", mac], timeout=4)
-        time.sleep(0.3)
-
-    # restart BlueALSA after WirePlumber releases the A2DP profile; a
+        trace("stopped wireplumber@bluetooth")
+    # Restart BlueALSA after WirePlumber releases the A2DP profile; a
     # previously running instance may have been denied profile registration.
     system_sudo("restart", "bluealsa.service")
+    trace("restarted bluealsa.service")
     # Give BlueALSA a moment to register its A2DP profile with BlueZ before
-    # asking the device to connect; connecting too early can leave it on HFP.
+    # asking for the A2DP transport.  ConnectProfile reuses an existing ACL
+    # connection and switches to A2DP, so the headset is not dropped and
+    # reconnected merely because the audio owner changed.
     time.sleep(1.0)
-    subprocess.Popen(
-        ["bluetoothctl", "connect", mac],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    pcm = wait_bluealsa_pcm(mac, 10.0)
+    connect_a2dp_profile(mac)
+    pcm = wait_bluealsa_pcm(mac, 6.0)
+    trace(f"wait_bluealsa_pcm first={'ok' if pcm else 'fail'}")
     if not pcm:
-        run(["bluetoothctl", "disconnect", mac], timeout=4)
-        time.sleep(0.5)
-        subprocess.Popen(
-            ["bluetoothctl", "connect", mac],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        # Some devices leave an existing HFP connection up when the profile
+        # is requested.  Retry once on the same ACL before falling back to a
+        # full reconnect.
+        connect_a2dp_profile(mac)
+        pcm = wait_bluealsa_pcm(mac, 3.0)
+        trace(f"wait_bluealsa_pcm retry={'ok' if pcm else 'fail'}")
+    if not pcm:
+        if connected(mac):
+            run(["bluetoothctl", "disconnect", mac], timeout=4)
+            time.sleep(0.4)
+        connect_a2dp_profile(mac)
         pcm = wait_bluealsa_pcm(mac, 8.0)
+        trace(f"wait_bluealsa_pcm fallback={'ok' if pcm else 'fail'}")
     if not pcm:
         print("BlueALSA A2DP PCM did not appear", file=sys.stderr)
         # Do not leave the desktop without its normal PipeWire Bluetooth path.
@@ -271,6 +309,24 @@ def acquire(mac):
 
 
 def release(quiet=False):
+    """Serialize releases.
+
+    asio_stop() schedules a delayed release while asio_exit() immediately
+    calls release.  If the immediate release takes longer than the grace
+    period, the delayed process must not start a second stop/restart cycle
+    while the first one is still running.
+    """
+    os.makedirs(config_dir(), exist_ok=True)
+    lock_path = os.path.join(config_dir(), "btctl.lock")
+    with open(lock_path, "w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            return release_locked(quiet)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def release_locked(quiet=False):
     st = read_state()
     if not st and not system_active("bluealsa"):
         # Grace already expired or nothing was acquired; WirePlumber is
@@ -281,9 +337,13 @@ def release(quiet=False):
         return 0
     mac = st.get("mac", "")
     saved_default = st.get("default_sink", "")
+    # Invalidate the stop token before the long service switch.  A delayed
+    # release which races us will then re-check the token and exit.
+    remove_state()
     # Closing BlueALSA first makes BlueZ release A2DP; starting the
     # WirePlumber Bluetooth monitor then registers A2DP again.
     system_sudo("stop", "bluealsa.service")
+    trace("stopped bluealsa.service")
     # Let BlueZ tear down the BlueALSA transport before WirePlumber
     # re-registers A2DP.  Starting it immediately can leave the card on HFP.
     time.sleep(1.0)
@@ -291,15 +351,39 @@ def release(quiet=False):
     # that was just connected in HFP mode can leave the card on the headset
     # profile.  A restart re-registers A2DP and exposes the high-quality sink.
     user_systemctl("restart", "wireplumber@bluetooth")
+    trace("restarted wireplumber@bluetooth")
     if mac:
-        if not wait_a2dp_sink(mac, 6.0):
+        # WirePlumber may attach the existing ACL as HFP.  Request A2DP on
+        # the same connection first; only drop the link when that fails.
+        time.sleep(0.5)
+        connect_a2dp_profile(mac)
+        # Wait for WirePlumber to register the card, then switch that card's
+        # active profile to A2DP while keeping the ACL connected.
+        card = wait_bluez_card(mac, 3.0)
+        trace(f"wait_bluez_card={'ok' if card else 'fail'}")
+        if card:
+            connect_a2dp_profile(mac)
+        ok = wait_a2dp_sink(mac, 3.0)
+        trace(f"wait_a2dp_sink first={'ok' if ok else 'fail'}")
+        if not ok:
+            connect_a2dp_profile(mac)
+            ok = wait_a2dp_sink(mac, 2.0)
+            trace(f"wait_a2dp_sink second={'ok' if ok else 'fail'}")
+        if not ok:
             for _ in range(2):
+                connect_a2dp_profile(mac)
+                if wait_a2dp_sink(mac, 2.0):
+                    trace("wait_a2dp_sink fallback-connect=ok")
+                    break
                 run(["bluetoothctl", "disconnect", mac], timeout=8)
+                trace("bluetoothctl disconnect")
                 time.sleep(0.5)
-                run(["bluetoothctl", "connect", mac], timeout=12)
+                connect_a2dp_profile(mac)
                 if wait_a2dp_sink(mac, 5.0):
+                    trace("wait_a2dp_sink after-reconnect=ok")
                     break
                 user_systemctl("restart", "wireplumber@bluetooth")
+                trace("restarted wireplumber@bluetooth (fallback)")
         set_default_sink(saved_default)
     remove_state()
     if not quiet:
