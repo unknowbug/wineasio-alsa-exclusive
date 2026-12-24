@@ -77,9 +77,9 @@ HKLM\Software\WineASIO\Devices\<slot>
 The helper state is written to
 `~/.config/wineasio/bluealsa-state.{json,env}`.  The `.env` file is read by
 the Unix backend to learn the A2DP transport's current rate.  BlueALSA
-temporarily reconfigures its transport; WineASIO exposes that negotiated rate
-as the endpoint's supported rate.  Do not treat the PCM as a fixed 48 kHz
-device.
+negotiates a transport rate with the device; WineASIO exposes that acquired
+rate as the endpoint's supported rate.  Do not treat the PCM as a fixed
+48 kHz device.
 
 Useful environment variables:
 
