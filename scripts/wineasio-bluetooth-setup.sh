@@ -16,6 +16,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 ACTION=${1:-status}
 POLICY=/etc/dbus-1/system.d/99-wineasio-bluealsa.conf
 RATE_DROPIN=/etc/systemd/system/bluealsa.service.d/10-wineasio.conf
+SETTINGS="${XDG_CONFIG_HOME:-$HOME/.config}/wineasio/settings.conf"
 
 if [ "$(id -u)" -eq 0 ]; then
     echo "Run this script as the desktop user; it uses systemctl --user." >&2
@@ -48,7 +49,11 @@ EOF
 }
 
 write_rate_dropin() {
-    local rate=${WINEASIO_BT_RATE:-44100}
+    local rate=${WINEASIO_BT_RATE:-}
+    if [ -z "$rate" ] && [ -f "$SETTINGS" ]; then
+        rate=$(awk -F= '$1=="bt_rate" {print $2}' "$SETTINGS" | tail -1)
+    fi
+    rate=${rate:-44100}
     need_sudo
     if [ "$rate" = "44100" ]; then
         sudo -n mkdir -p "$(dirname "$RATE_DROPIN")"

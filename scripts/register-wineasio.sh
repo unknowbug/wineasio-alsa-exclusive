@@ -48,6 +48,10 @@ CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/wineasio"
 mkdir -p "$CONFIG_DIR/bin"
 install -m 0755 "$ROOT/scripts/wineasio-btctl" "$CONFIG_DIR/bin/wineasio-btctl"
 install -m 0755 "$ROOT/scripts/wineasio-bluetooth-setup.sh" "$CONFIG_DIR/bin/wineasio-bluetooth-setup.sh"
+install -m 0755 "$ROOT/tools/wineasio-ctl" "$CONFIG_DIR/bin/wineasio-ctl"
+install -m 0755 "$ROOT/tools/wineasio-panel" "$CONFIG_DIR/bin/wineasio-panel"
+install -m 0755 "$ROOT/tools/wineasio-admin" "$CONFIG_DIR/bin/wineasio-admin"
+install -m 0644 "$ROOT/tools/wineasio_settings.py" "$CONFIG_DIR/bin/wineasio_settings.py"
 
 export WINEPREFIX
 export WINEDLLPATH="$ROOT/dist/lib/wine"

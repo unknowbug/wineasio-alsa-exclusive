@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""GTK3 control panel for WineASIO runtime settings and system tuning."""
+
+import os
+import subprocess
+import sys
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wineasio_settings import DEFAULTS, load_settings, save_settings  # noqa: E402
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+
+
+def run(argv, timeout=30):
+    try:
+        p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           text=True, timeout=timeout)
+        return p.returncode, p.stdout.strip(), p.stderr.strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, "", str(e)
+
+
+def read_file(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def governor_summary():
+    import glob
+    values = []
+    for p in sorted(glob.glob("/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor")):
+        try:
+            values.append(open(p, encoding="utf-8").read().strip())
+        except OSError:
+            pass
+    if not values:
+        return "(no cpufreq governors)"
+    counts = {}
+    for v in values:
+        counts[v] = counts.get(v, 0) + 1
+    return ", ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
+
+
+def available_governors():
+    return read_file("/sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors").split()
+
+
+def status_text():
+    s = load_settings()
+    lines = []
+    for k in DEFAULTS:
+        lines.append(f"{k}={s[k]}")
+    rc, sink, _ = run(["pactl", "get-default-sink"], timeout=5)
+    lines.append(f"default_sink={sink if rc == 0 else '?'}")
+    lines.append(f"governor={governor_summary()}")
+    lines.append(f"sched_rt_runtime_us={read_file('/proc/sys/kernel/sched_rt_runtime_us')}")
+    _, wp, _ = run(["systemctl", "--user", "is-active", "wireplumber@bluetooth"], timeout=5)
+    _, ba, _ = run(["systemctl", "is-active", "bluealsa"], timeout=5)
+    lines.append(f"wireplumber@bluetooth={wp or '?'}")
+    lines.append(f"bluealsa={ba or '?'}")
+    rc, pcms, _ = run(["bluealsa-cli", "list-pcms"], timeout=5)
+    lines.append("bluealsa_pcms=" + (pcms.replace("\n", ",") if rc == 0 else "(unavailable)"))
+    return "\n".join(lines)
+
+
+def info_dialog(parent, text, error=False):
+    dlg = Gtk.MessageDialog(transient_for=parent, modal=True,
+                            message_type=Gtk.MessageType.ERROR if error else Gtk.MessageType.INFO,
+                            buttons=Gtk.ButtonsType.OK, text=text)
+    dlg.run()
+    dlg.destroy()
+
+
+def privileged(argv, parent):
+    admin = os.path.join(BASE, "wineasio-admin")
+    cmd = ["pkexec", admin] + argv
+    rc, out, err = run(cmd, timeout=30)
+    if rc != 0:
+        info_dialog(parent, f"系统设置失败：\n{err or out or 'pkexec failed (rc=%d)' % rc}", error=True)
+        return False
+    return True
+
+
+class Panel:
+    def __init__(self):
+        self.win = Gtk.Window(title="WineASIO 控制面板")
+        self.win.set_default_size(760, 560)
+        self.win.set_position(Gtk.WindowPosition.CENTER)
+        self.win.connect("destroy", Gtk.main_quit)
+
+        nb = Gtk.Notebook()
+        self.win.add(nb)
+        nb.append_page(self.build_status(), Gtk.Label(label="状态"))
+        nb.append_page(self.build_audio(), Gtk.Label(label="缓冲 / 调度"))
+        nb.append_page(self.build_bluetooth(), Gtk.Label(label="蓝牙"))
+        nb.append_page(self.build_system(), Gtk.Label(label="CPU / 系统"))
+        nb.append_page(self.build_diag(), Gtk.Label(label="诊断"))
+        self.refresh()
+
+    def grid_page(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_border_width(14)
+        grid = Gtk.Grid(row_spacing=8, column_spacing=12)
+        box.pack_start(grid, False, False, 0)
+        return box, grid
+
+    def build_status(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_border_width(14)
+        self.status_label = Gtk.Label(label="", xalign=0, yalign=0, selectable=True)
+        self.status_label.set_line_wrap(True)
+        box.pack_start(self.status_label, True, True, 0)
+        btn = Gtk.Button(label="刷新状态")
+        btn.connect("clicked", lambda *_: self.refresh())
+        box.pack_start(btn, False, False, 0)
+        return box
+
+    def build_audio(self):
+        box, grid = self.grid_page()
+        s = load_settings()
+        grid.attach(Gtk.Label(label="Preferred period frames", xalign=0), 0, 0, 1, 1)
+        self.period = Gtk.SpinButton.new_with_range(16, 8192, 1)
+        self.period.set_value(s["period_frames"])
+        grid.attach(self.period, 1, 0, 1, 1)
+        grid.attach(Gtk.Label(label="Periods (buffer / period)", xalign=0), 0, 1, 1, 1)
+        self.periods = Gtk.SpinButton.new_with_range(1, 16, 1)
+        self.periods.set_value(s["periods"])
+        grid.attach(self.periods, 1, 1, 1, 1)
+        grid.attach(Gtk.Label(label="RT priority (0 = off)", xalign=0), 0, 2, 1, 1)
+        self.rt = Gtk.SpinButton.new_with_range(0, 99, 1)
+        self.rt.set_value(s["rt_priority"])
+        grid.attach(self.rt, 1, 2, 1, 1)
+        note = Gtk.Label(label="有线 hw: 使用设置的 period/periods；BlueALSA 受 10 ms 最小周期约束，"
+                               "44.1k 通常回退到 441 帧。修改后重启 ASIO 流 / Foobar 生效。", xalign=0)
+        note.set_line_wrap(True)
+        box.pack_start(note, False, False, 0)
+        save = Gtk.Button(label="保存音频设置")
+        save.connect("clicked", self.save_audio)
+        box.pack_start(save, False, False, 0)
+        return box
+
+    def save_audio(self, *_):
+        try:
+            save_settings({
+                "period_frames": int(self.period.get_value()),
+                "periods": int(self.periods.get_value()),
+                "rt_priority": int(self.rt.get_value()),
+            })
+        except ValueError as e:
+            info_dialog(self.win, str(e), True)
+            return
+        info_dialog(self.win, "已保存；重启 ASIO 流 / Foobar 后生效。")
+        self.refresh()
+
+    def build_bluetooth(self):
+        box, grid = self.grid_page()
+        s = load_settings()
+        grid.attach(Gtk.Label(label="Fixed A2DP endpoint rate", xalign=0), 0, 0, 1, 1)
+        self.bt_rate = Gtk.ComboBoxText()
+        for r in ("44100", "48000"):
+            self.bt_rate.append(r, r)
+        self.bt_rate.set_active_id(str(s["bt_rate"]))
+        grid.attach(self.bt_rate, 1, 0, 1, 1)
+        grid.attach(Gtk.Label(label="Stop grace (ms)", xalign=0), 0, 1, 1, 1)
+        self.bt_idle = Gtk.SpinButton.new_with_range(0, 60000, 250)
+        self.bt_idle.set_value(s["bt_idle_ms"])
+        grid.attach(self.bt_idle, 1, 1, 1, 1)
+        note = Gtk.Label(label="44.1k 会写入 BlueALSA 的 --a2dp-force-audio-cd drop-in；"
+                               "修改采样率后需要重载/重连 BlueALSA。驱动不做重采样，"
+                               "其他采样率请在 Foobar DSP 中重采样到该固定率。", xalign=0)
+        note.set_line_wrap(True)
+        box.pack_start(note, False, False, 0)
+        save = Gtk.Button(label="保存蓝牙设置")
+        save.connect("clicked", self.save_bluetooth)
+        box.pack_start(save, False, False, 0)
+        apply = Gtk.Button(label="应用蓝牙采样率（重载 BlueALSA）")
+        apply.connect("clicked", self.apply_bluetooth)
+        box.pack_start(apply, False, False, 0)
+        return box
+
+    def save_bluetooth(self, *_):
+        try:
+            save_settings({
+                "bt_rate": int(self.bt_rate.get_active_id()),
+                "bt_idle_ms": int(self.bt_idle.get_value()),
+            })
+        except ValueError as e:
+            info_dialog(self.win, str(e), True)
+            return
+        info_dialog(self.win, "已保存；下次停止/开始或重启 Foobar 后生效。")
+        self.refresh()
+
+    def apply_bluetooth(self, *_):
+        self.save_bluetooth()
+        setup = os.path.join(BASE, "wineasio-bluetooth-setup.sh")
+        env = os.environ.copy()
+        env["WINEASIO_BT_RATE"] = str(load_settings()["bt_rate"])
+        rc, out, err = run([setup, "enable"], timeout=60)
+        if rc != 0:
+            info_dialog(self.win, f"BlueALSA 配置失败：\n{err or out}", True)
+        else:
+            info_dialog(self.win, "已更新 WirePlumber/BlueALSA 配置；请在 Foobar 中重新开始播放。")
+        self.refresh()
+
+    def build_system(self):
+        box, grid = self.grid_page()
+        grid.attach(Gtk.Label(label="CPU governor", xalign=0), 0, 0, 1, 1)
+        self.gov = Gtk.ComboBoxText()
+        avail = available_governors()
+        for g in avail:
+            self.gov.append(g, g)
+        cur = read_file("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+        if cur and cur not in avail:
+            self.gov.append(cur, cur)
+        if cur:
+            self.gov.set_active_id(cur)
+        grid.attach(self.gov, 1, 0, 1, 1)
+        apply_gov = Gtk.Button(label="应用 governor（pkexec）")
+        apply_gov.connect("clicked", self.apply_governor)
+        grid.attach(apply_gov, 2, 0, 1, 1)
+        grid.attach(Gtk.Label(label="sched_rt_runtime_us", xalign=0), 0, 1, 1, 1)
+        self.rt_throttle = Gtk.SpinButton.new_with_range(1000, 1000000, 1000)
+        try:
+            self.rt_throttle.set_value(int(read_file("/proc/sys/kernel/sched_rt_runtime_us")))
+        except ValueError:
+            pass
+        grid.attach(self.rt_throttle, 1, 1, 1, 1)
+        apply_rt = Gtk.Button(label="应用（pkexec）")
+        apply_rt.connect("clicked", self.apply_rt_throttle)
+        grid.attach(apply_rt, 2, 1, 1, 1)
+        note = Gtk.Label(label="governor 是系统级设置；每次只改一个变量，并按本机实际听感验收。"
+                               "RT 限流改动临时生效，重启后由 sysctl 配置决定。", xalign=0)
+        note.set_line_wrap(True)
+        box.pack_start(note, False, False, 0)
+        return box
+
+    def apply_governor(self, *_):
+        gov = self.gov.get_active_id()
+        if gov and privileged(["set-governor", gov], self.win):
+            info_dialog(self.win, f"governor 已设置为 {gov}。")
+            self.refresh()
+
+    def apply_rt_throttle(self, *_):
+        val = str(int(self.rt_throttle.get_value()))
+        if privileged(["set-rt-throttle", val], self.win):
+            info_dialog(self.win, f"sched_rt_runtime_us 已设置为 {val}。")
+            self.refresh()
+
+    def build_diag(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_border_width(14)
+        self.diag = Gtk.TextView()
+        self.diag.set_editable(False)
+        self.diag.set_monospace(True)
+        sw = Gtk.ScrolledWindow()
+        sw.add(self.diag)
+        box.pack_start(sw, True, True, 0)
+        btn = Gtk.Button(label="刷新诊断")
+        btn.connect("clicked", lambda *_: self.refresh())
+        box.pack_start(btn, False, False, 0)
+        return box
+
+    def refresh(self):
+        st = status_text()
+        self.status_label.set_text(st)
+        self.diag.get_buffer().set_text(st)
+
+    def run(self):
+        self.win.show_all()
+        Gtk.main()
+
+
+if __name__ == "__main__":
+    Panel().run()

@@ -66,6 +66,7 @@ typedef struct {
     BOOL is_bluealsa;
     BOOL bt_acquired;
     int bt_rate;
+    int rt_priority;
     char bt_mac[32];
     int sample_rate;
     int period_size;
@@ -221,6 +222,41 @@ static int btctl_run(const char *arg1, const char *arg2, const char *arg3)
     return 0;
 }
 
+static int settings_get_int(const char *key, int default_value)
+{
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    char path[PATH_MAX], line[256], *p, *end;
+    FILE *f;
+    int value = default_value;
+
+    if (xdg && xdg[0])
+        snprintf(path, sizeof(path), "%s/wineasio/settings.conf", xdg);
+    else if (home && home[0])
+        snprintf(path, sizeof(path), "%s/.config/wineasio/settings.conf", home);
+    else
+        return default_value;
+    f = fopen(path, "r");
+    if (!f)
+        return default_value;
+    while (fgets(line, sizeof(line), f)) {
+        p = line;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p == '#' || *p == '\n' || *p == '\r')
+            continue;
+        if (strncmp(p, key, strlen(key)) != 0 || p[strlen(key)] != '=')
+            continue;
+        p += strlen(key) + 1;
+        value = (int)strtol(p, &end, 10);
+        if (end == p)
+            value = default_value;
+        break;
+    }
+    fclose(f);
+    return value;
+}
+
 static int bt_fixed_rate(void)
 {
     const char *env = getenv("WINEASIO_BT_RATE");
@@ -231,7 +267,11 @@ static int bt_fixed_rate(void)
         long parsed = strtol(env, &end, 10);
         if (end && *end == '\0' && parsed >= 8000 && parsed <= 192000)
             rate = parsed;
+    } else {
+        rate = settings_get_int("bt_rate", 44100);
     }
+    if (rate < 8000 || rate > 192000)
+        rate = 44100;
     return (int)rate;
 }
 
@@ -249,7 +289,8 @@ static void btctl_stop_grace(AsioStream *stream)
 {
     char grace[32];
     const char *env = getenv("WINEASIO_BT_IDLE_MS");
-    long ms = env && env[0] ? strtol(env, NULL, 10) : 2000;
+    long ms = env && env[0] ? strtol(env, NULL, 10)
+                            : settings_get_int("bt_idle_ms", 2000);
 
     if (ms < 0)
         ms = 0;
@@ -630,9 +671,11 @@ static void *alsa_thread_proc(void *arg)
     AsioStream *stream = arg;
     struct sched_param sp;
 
-    memset(&sp, 0, sizeof(sp));
-    sp.sched_priority = 80;
-    pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+    if (stream->rt_priority > 0) {
+        memset(&sp, 0, sizeof(sp));
+        sp.sched_priority = stream->rt_priority;
+        pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+    }
 
     while (!__atomic_load_n(&stream->thread_stop, __ATOMIC_ACQUIRE)) {
         UINT32 seq;
@@ -973,8 +1016,15 @@ static NTSTATUS asio_init(void *args)
     stream->num_inputs = 0;
     stream->num_outputs = MAX_OUTPUTS;
     stream->pcm_channels = 2;
-    stream->period_size = 256;
-    stream->periods = 4;
+    stream->period_size = settings_get_int("period_frames", 256);
+    if (stream->period_size < 16 || stream->period_size > 8192)
+        stream->period_size = 256;
+    stream->periods = settings_get_int("periods", 4);
+    if (stream->periods < 1 || stream->periods > 16)
+        stream->periods = 4;
+    stream->rt_priority = settings_get_int("rt_priority", 80);
+    if (stream->rt_priority < 0 || stream->rt_priority > 99)
+        stream->rt_priority = 80;
     stream->state = Loaded;
 
     if (params->config.sink[0])
@@ -1469,10 +1519,62 @@ static NTSTATUS asio_callback_done(void *args)
     return STATUS_SUCCESS;
 }
 
+static const char *panel_path(void)
+{
+    static char path[PATH_MAX];
+    const char *env = getenv("WINEASIO_PANEL");
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    const char *fixed[] = {
+        "/usr/local/lib/wineasio/wineasio-panel",
+        "/usr/lib/wineasio/wineasio-panel",
+    };
+    size_t i;
+
+    if (env && env[0] && access(env, X_OK) == 0)
+        return env;
+    if (xdg && xdg[0])
+        snprintf(path, sizeof(path), "%s/wineasio/bin/wineasio-panel", xdg);
+    else if (home && home[0])
+        snprintf(path, sizeof(path), "%s/.config/wineasio/bin/wineasio-panel", home);
+    else
+        path[0] = '\0';
+    if (path[0] && access(path, X_OK) == 0)
+        return path;
+    for (i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
+        if (access(fixed[i], X_OK) == 0)
+            return fixed[i];
+    }
+    return "wineasio-panel";
+}
+
 static NTSTATUS asio_control_panel(void *args)
 {
     struct asio_control_panel_params *params = args;
-    params->result = ASE_NotPresent;
+    const char *path = panel_path();
+    pid_t pid = fork();
+
+    if (pid < 0) {
+        params->result = ASE_HWMalfunction;
+        return STATUS_SUCCESS;
+    }
+    if (pid == 0) {
+        int fd;
+        setsid();
+        fd = open("/dev/null", O_WRONLY);
+        if (fd >= 0) {
+            dup2(fd, STDOUT_FILENO);
+            dup2(fd, STDERR_FILENO);
+            if (fd > STDERR_FILENO)
+                close(fd);
+        }
+        if (strchr(path, '/'))
+            execl(path, "wineasio-panel", (char *)NULL);
+        else
+            execlp(path, "wineasio-panel", (char *)NULL);
+        _exit(127);
+    }
+    params->result = ASE_OK;
     return STATUS_SUCCESS;
 }
 

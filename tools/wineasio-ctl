@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Command-line interface for WineASIO runtime settings and status."""
+
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wineasio_settings import DEFAULTS, load_settings, save_settings  # noqa: E402
+
+
+def run(argv):
+    try:
+        p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           text=True, timeout=10)
+        return p.returncode, p.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return 127, ""
+
+
+def status():
+    data = load_settings()
+    print("settings:")
+    for key in DEFAULTS:
+        print(f"  {key}={data[key]}")
+    rc, sink = run(["pactl", "get-default-sink"])
+    print(f"default_sink={sink if rc == 0 else '?'}")
+    rc, gov = run(["sh", "-c", "cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor 2>/dev/null | sort | uniq -c"])
+    print("governor:")
+    for line in gov.splitlines():
+        print("  " + line.strip())
+    rc, throttle = run(["cat", "/proc/sys/kernel/sched_rt_runtime_us"])
+    print(f"sched_rt_runtime_us={throttle if rc == 0 else '?'}")
+    rc, wp = run(["systemctl", "--user", "is-active", "wireplumber@bluetooth"])
+    rc2, ba = run(["systemctl", "is-active", "bluealsa"])
+    print(f"wireplumber@bluetooth={'active' if wp == 'active' else wp or '?'}")
+    print(f"bluealsa={'active' if ba == 'active' else ba or '?'}")
+    rc, pcms = run(["bluealsa-cli", "list-pcms"])
+    print("bluealsa_pcms=" + (pcms.replace("\n", ",") if rc == 0 else "(unavailable)"))
+
+
+def apply_bluetooth():
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "wineasio-bluetooth-setup.sh")
+    env = os.environ.copy()
+    env["WINEASIO_BT_RATE"] = str(load_settings()["bt_rate"])
+    p = subprocess.run([script, "enable"], env=env)
+    return p.returncode
+
+
+def main(argv):
+    if len(argv) < 2:
+        print("usage: wineasio-ctl {list|get KEY|set KEY VALUE|status|apply-bluetooth}", file=sys.stderr)
+        return 2
+    cmd = argv[1]
+    if cmd == "list":
+        for key, value in load_settings().items():
+            print(f"{key}={value}")
+        return 0
+    if cmd == "get" and len(argv) == 3:
+        data = load_settings()
+        if argv[2] not in data:
+            print(f"unknown setting: {argv[2]}", file=sys.stderr)
+            return 2
+        print(data[argv[2]])
+        return 0
+    if cmd == "set" and len(argv) == 4:
+        try:
+            save_settings({argv[2]: argv[3]})
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
+        print("saved; restart the ASIO stream/Foobar to apply audio settings")
+        return 0
+    if cmd == "status":
+        status()
+        return 0
+    if cmd == "apply-bluetooth":
+        return apply_bluetooth()
+    print("usage: wineasio-ctl {list|get KEY|set KEY VALUE|status|apply-bluetooth}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -53,6 +53,16 @@ the `wineasio-btctl` helper and enables the reversible WirePlumber split
 profile. See [docs/BLUETOOTH.md](docs/BLUETOOTH.md) for the route-A lifecycle,
 grace period, permissions, measured provider-switch times, and limits.
 
+## Control panel
+
+`wineasio-panel` is a GTK3 desktop control panel; Foobar's ASIO **Control
+Panel** button launches it. `wineasio-ctl` is the matching CLI. They edit
+`~/.config/wineasio/settings.conf`, which controls preferred period frames,
+periods, audio-thread RT priority, Bluetooth fixed rate and Bluetooth stop
+grace. The CPU/system page reads the current governor and
+`sched_rt_runtime_us` and applies changes through the narrow `pkexec`-run
+`wineasio-admin` helper. See [docs/CONTROL_PANEL.md](docs/CONTROL_PANEL.md).
+
 After upgrading from an earlier build with the hardcoded `WineASIO XMOS` /
 `WineASIO Behringer` keys, reselect the ASIO device once in the host. A newly
 plugged card appears after re-running `scripts/register-wineasio.sh` and
