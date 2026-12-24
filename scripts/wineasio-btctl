@@ -225,6 +225,9 @@ def acquire(mac):
     # restart BlueALSA after WirePlumber releases the A2DP profile; a
     # previously running instance may have been denied profile registration.
     system_sudo("restart", "bluealsa.service")
+    # Give BlueALSA a moment to register its A2DP profile with BlueZ before
+    # asking the device to connect; connecting too early can leave it on HFP.
+    time.sleep(1.0)
     subprocess.Popen(
         ["bluetoothctl", "connect", mac],
         stdin=subprocess.DEVNULL,
