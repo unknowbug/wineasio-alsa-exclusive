@@ -67,6 +67,7 @@ typedef struct {
     BOOL bt_acquired;
     int bt_rate;
     int rt_priority;
+    BOOL rate_rejected;
     char bt_mac[32];
     int sample_rate;
     int period_size;
@@ -1128,6 +1129,10 @@ static NTSTATUS asio_start(void *args)
         params->result = ASE_InvalidMode;
         return STATUS_SUCCESS;
     }
+    if (stream->rate_rejected) {
+        params->result = ASE_NoClock;
+        return STATUS_SUCCESS;
+    }
     if (stream->thread_started) {
         params->result = ASE_InvalidMode;
         return STATUS_SUCCESS;
@@ -1317,9 +1322,14 @@ static NTSTATUS asio_set_sample_rate(void *args)
         return STATUS_SUCCESS;
     }
     if (!rate_list_contains(stream->hw_rates, stream->hw_rate_count, rate)) {
+        /* Remember the host's last committed-rate failure.  Some ASIO hosts
+         * still call Start() after SetSampleRate() returns ASE_NoClock; fail
+         * that Start immediately instead of entering a blocking acquire. */
+        stream->rate_rejected = TRUE;
         params->result = ASE_NoClock;
         return STATUS_SUCCESS;
     }
+    stream->rate_rejected = FALSE;
     if (stream->state == Running) {
         params->result = ASE_InvalidMode;
         return STATUS_SUCCESS;
