@@ -68,7 +68,7 @@ restarting the host.
 - Dynamic registration: XMOS and the PCM2902 are discovered as slots 1 and 2; the ASIO registry keys are `WineASIO 1` and `WineASIO 2` with card-specific descriptions.
 - Default sink mapping was verified from a WirePlumber `default-nodes` state file plus the generated sink map, with `pactl` absent from that path.
 - Device loss sets `device_lost`; `Stop` closes the PCM and releases the reservation, and the next `Start` reopens and re-reserves the device. `GetErrorMessage` returns a concrete message for unavailable/hardware errors.
-- BlueALSA Bluetooth (experimental): Shure BT2 verified as `S16_LE`, SBC; a second client gets `EBUSY`. The ASIO endpoint is fixed to `WINEASIO_BT_RATE` (default `48000`); the driver does no resampling, so Foobar's DSP resampler is required for other source rates. Stop/Start within the grace reuses the A2DP transport; a long idle or process exit returns the card to WirePlumber.
+- BlueALSA Bluetooth (experimental): Shure BT2 verified as `S16_LE`, SBC; a second client gets `EBUSY`. The ASIO endpoint is fixed to `WINEASIO_BT_RATE` (default `44100`; the setup script writes `--a2dp-force-audio-cd`); the driver does no resampling, so Foobar's DSP resampler is required for other source rates. Stop/Start within the grace reuses the A2DP transport; a long idle or process exit returns the card to WirePlumber.
 
 ## Optional tuning: CPU governor
 
@@ -176,7 +176,7 @@ x86_64-w64-mingw32-gcc -O2 -o tests/alsa_playback_test.exe \
 WINEPREFIX=/path/to/prefix \
 WINEDLLPATH="$PWD/dist/lib/wine" \
 WINEDEBUG=-all \
-wine tests/alsa_playback_test.exe default 48000 2000
+wine tests/alsa_playback_test.exe default 44100 2000
 ```
 
 The test tone is intentionally -30 dBFS. The RT scheduling path is active only when the process has RLIMIT_RTPRIO permission; otherwise it keeps the normal priority. See [docs/SYSTEM_TUNING.md](docs/SYSTEM_TUNING.md) for realtime limits, RT throttling, CPU/USB power, and IRQ guidance. Keep test output attenuated. `default` uses the standard WineASIO entry and works on any enumerated system; `xmos` and `behringer` are reference-machine aliases. Arguments:

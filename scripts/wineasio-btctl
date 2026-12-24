@@ -214,21 +214,36 @@ def acquire(mac):
     had_wp = active("wireplumber@bluetooth")
     if had_wp:
         user_systemctl("stop", "wireplumber@bluetooth")
+    # Recreate the A2DP transport cleanly: drop the old connection, start
+    # BlueALSA (which registers the A2DP profile), then reconnect.  Waiting
+    # for bluetoothctl connect to exit can block for many seconds even after
+    # the PCM is usable, so start it in the background and poll the PCM.
+    if connected(mac):
+        run(["bluetoothctl", "disconnect", mac], timeout=4)
+        time.sleep(0.3)
 
     # restart BlueALSA after WirePlumber releases the A2DP profile; a
     # previously running instance may have been denied profile registration.
     system_sudo("restart", "bluealsa.service")
-    if not connected(mac):
-        run(["bluetoothctl", "connect", mac], timeout=12)
-
-    pcm = wait_bluealsa_pcm(mac, 3.0)
+    subprocess.Popen(
+        ["bluetoothctl", "connect", mac],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    pcm = wait_bluealsa_pcm(mac, 10.0)
     if not pcm:
-        # Switching the provider leaves a connected ACL but no fresh A2DP
-        # transport.  Reconnect once so BlueZ creates the transport again.
-        run(["bluetoothctl", "disconnect", mac], timeout=8)
+        run(["bluetoothctl", "disconnect", mac], timeout=4)
         time.sleep(0.5)
-        run(["bluetoothctl", "connect", mac], timeout=12)
-        pcm = wait_bluealsa_pcm(mac, 12.0)
+        subprocess.Popen(
+            ["bluetoothctl", "connect", mac],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        pcm = wait_bluealsa_pcm(mac, 8.0)
     if not pcm:
         print("BlueALSA A2DP PCM did not appear", file=sys.stderr)
         # Do not leave the desktop without its normal PipeWire Bluetooth path.

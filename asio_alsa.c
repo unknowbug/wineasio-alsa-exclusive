@@ -224,7 +224,7 @@ static int btctl_run(const char *arg1, const char *arg2, const char *arg3)
 static int bt_fixed_rate(void)
 {
     const char *env = getenv("WINEASIO_BT_RATE");
-    long rate = 48000;
+    long rate = 44100;
 
     if (env && env[0]) {
         char *end = NULL;

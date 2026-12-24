@@ -81,16 +81,20 @@ HKLM\Software\WineASIO\Devices\<slot>
 The helper state is written to
 `~/.config/wineasio/bluealsa-state.{json,env}` for diagnostics and for the
 helper's own grace/release handling.  The WineASIO endpoint uses the fixed
-`WINEASIO_BT_RATE` (default `48000`), not the helper's observed transport
+`WINEASIO_BT_RATE` (default `44100`), not the helper's observed transport
 rate.  BlueALSA is asked to configure the PCM at that fixed rate when the
-ASIO stream starts.  Different Foobar track rates therefore require the
-player's resampler; the driver does no hidden resampling.
+ASIO stream starts.  For the default 44.1 kHz policy the setup script writes
+a `bluealsa.service` drop-in with `--a2dp-force-audio-cd`; otherwise some
+devices default the A2DP transport to 48 kHz and the fixed 44.1 configuration
+fails.  Re-run `wineasio-bluetooth-setup.sh enable` after changing the fixed
+rate so the drop-in matches.  Different Foobar track rates therefore require
+the player's resampler; the driver does no hidden resampling.
 
 Useful environment variables:
 
 ```text
 WINEASIO_BT_IDLE_MS    Stop grace in milliseconds (default 2000)
-WINEASIO_BT_RATE       Fixed endpoint rate (default 48000; e.g. 44100)
+WINEASIO_BT_RATE       Fixed endpoint rate (default 44100; e.g. 48000)
 WINEASIO_BTCTL         Override the helper path (development/testing)
 ```
 
@@ -106,7 +110,7 @@ Manual control:
 
 - BlueALSA PCM: `S16_LE`, SBC; the endpoint is fixed to `48000` by default.
 - Second client opening the same PCM: `EBUSY`.
-- `SetSampleRate(44100)` on the fixed-48000 endpoint returns `ASE_NoClock`
+- `SetSampleRate(44100)` on the fixed-44100 endpoint returns `ASE_NoClock`
   (-995); Foobar's resampler must be enabled for 44.1 kHz sources.
 - Acquire (WirePlumber -> BlueALSA): about 1.2 s, including the A2DP
   transport setup.

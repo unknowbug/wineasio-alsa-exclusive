@@ -15,6 +15,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 ACTION=${1:-status}
 POLICY=/etc/dbus-1/system.d/99-wineasio-bluealsa.conf
+RATE_DROPIN=/etc/systemd/system/bluealsa.service.d/10-wineasio.conf
 
 if [ "$(id -u)" -eq 0 ]; then
     echo "Run this script as the desktop user; it uses systemctl --user." >&2
@@ -46,8 +47,33 @@ EOF
     sudo -n systemctl reload dbus 2>/dev/null || sudo -n systemctl restart dbus
 }
 
+write_rate_dropin() {
+    local rate=${WINEASIO_BT_RATE:-44100}
+    need_sudo
+    if [ "$rate" = "44100" ]; then
+        sudo -n mkdir -p "$(dirname "$RATE_DROPIN")"
+        sudo -n tee "$RATE_DROPIN" >/dev/null <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/bin/bluealsa -S -p a2dp-source -p a2dp-sink --a2dp-force-audio-cd
+EOF
+    else
+        sudo -n rm -f "$RATE_DROPIN"
+        sudo -n rmdir "$(dirname "$RATE_DROPIN")" 2>/dev/null || true
+    fi
+    sudo -n systemctl daemon-reload
+}
+
+remove_rate_dropin() {
+    need_sudo
+    sudo -n rm -f "$RATE_DROPIN"
+    sudo -n rmdir "$(dirname "$RATE_DROPIN")" 2>/dev/null || true
+    sudo -n systemctl daemon-reload
+}
+
 enable() {
     write_policy "$(id -un)"
+    write_rate_dropin
     # The BlueALSA package enables its daemon by default.  In route A the
     # helper starts it only while a BlueALSA lease is held; leaving it enabled
     # at boot would race WirePlumber for the A2DP profile.
@@ -82,6 +108,7 @@ disable() {
         sudo -n rm -f "$POLICY"
         sudo -n systemctl reload dbus 2>/dev/null || sudo -n systemctl restart dbus
     fi
+    remove_rate_dropin
     echo "Restored single-instance wireplumber.service."
 }
 
@@ -95,6 +122,7 @@ status() {
     echo "bluealsa.service: $(systemctl is-enabled bluealsa 2>/dev/null || true) / $(systemctl is-active bluealsa 2>/dev/null || true)"
     echo "bluealsa-aplay.service: $(systemctl is-enabled bluealsa-aplay 2>/dev/null || true) / $(systemctl is-active bluealsa-aplay 2>/dev/null || true)"
     echo "DBus policy: $([ -f "$POLICY" ] && echo present || echo absent)"
+    echo "BlueALSA rate drop-in: $([ -f "$RATE_DROPIN" ] && echo present || echo absent)"
 }
 
 case "$ACTION" in
