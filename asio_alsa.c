@@ -61,6 +61,7 @@ typedef struct {
     snd_pcm_format_t pcm_format;
     int pcm_channels;
     int bytes_per_sample;
+    BOOL pcm_configured;
     int sample_rate;
     int period_size;
     int buffer_size;
@@ -527,6 +528,7 @@ static int configure_pcm(AsioStream *stream, int rate, BOOL update_fields)
     /* A configured PCM must be freed before its constraints can be queried
      * and set to a different rate. */
     snd_pcm_hw_free(stream->pcm);
+    stream->pcm_configured = FALSE;
 
     snd_pcm_hw_params_alloca(&params);
     if ((rc = snd_pcm_hw_params_any(stream->pcm, params)) < 0) goto fail;
@@ -556,6 +558,7 @@ static int configure_pcm(AsioStream *stream, int rate, BOOL update_fields)
     snd_pcm_hw_params_get_periods(params, &periods, 0);
     snd_pcm_hw_params_get_buffer_size(params, &buffer_size);
     apply_sw_params(stream, period, buffer_size);
+    stream->pcm_configured = TRUE;
 
     if (update_fields) {
         stream->sample_rate = rate;
@@ -573,6 +576,83 @@ static int configure_pcm(AsioStream *stream, int rate, BOOL update_fields)
 
 fail:
     return rc;
+}
+
+/* Query supported rates from ALSA's constraint set without committing
+ * hw_params. On USB audio devices every snd_pcm_hw_params() can reconfigure
+ * the clock/interface (about 0.5 s per rate on XMOS and audible clicks), so
+ * probing by actually configuring all candidate rates delayed every first
+ * playback by several seconds. */
+static int query_supported_rates(AsioStream *stream)
+{
+    int rate_candidates[] = { 44100, 48000, 96000, 88200, 176400, 192000, 32000, 384000 };
+    snd_pcm_hw_params_t *params;
+    int i, rc;
+
+    snd_pcm_hw_params_alloca(&params);
+    if ((rc = snd_pcm_hw_params_any(stream->pcm, params)) < 0)
+        return rc;
+    if ((rc = snd_pcm_hw_params_set_access(stream->pcm, params,
+                                           SND_PCM_ACCESS_RW_INTERLEAVED)) < 0)
+        return rc;
+    if ((rc = snd_pcm_hw_params_set_format(stream->pcm, params, stream->pcm_format)) < 0)
+        return rc;
+    if ((rc = snd_pcm_hw_params_set_channels(stream->pcm, params, stream->pcm_channels)) < 0)
+        return rc;
+
+    stream->hw_rate_count = 0;
+    for (i = 0; i < (int)(sizeof(rate_candidates) / sizeof(rate_candidates[0])); i++) {
+        int rate = rate_candidates[i];
+        if (stream->hw_rate_count < MAX_RATES &&
+            snd_pcm_hw_params_test_rate(stream->pcm, params, (unsigned int)rate, 0) == 0)
+            stream->hw_rates[stream->hw_rate_count++] = rate;
+    }
+    return 0;
+}
+
+/* Resolve the preferred period/periods against the PCM constraints without
+ * committing hw_params, so GetBufferSize() still reports the value the
+ * device would actually use. */
+static int query_period_constraints(AsioStream *stream, int rate)
+{
+    snd_pcm_hw_params_t *params;
+    snd_pcm_uframes_t period, buffer_size;
+    unsigned int periods;
+    int rc;
+
+    snd_pcm_hw_params_alloca(&params);
+    if ((rc = snd_pcm_hw_params_any(stream->pcm, params)) < 0)
+        return rc;
+    if ((rc = snd_pcm_hw_params_set_access(stream->pcm, params,
+                                           SND_PCM_ACCESS_RW_INTERLEAVED)) < 0)
+        return rc;
+    if ((rc = snd_pcm_hw_params_set_format(stream->pcm, params, stream->pcm_format)) < 0)
+        return rc;
+    if ((rc = snd_pcm_hw_params_set_channels(stream->pcm, params, stream->pcm_channels)) < 0)
+        return rc;
+    if ((rc = snd_pcm_hw_params_set_rate(stream->pcm, params, (unsigned int)rate, 0)) < 0)
+        return rc;
+
+    period = stream->period_size > 0 ? (snd_pcm_uframes_t)stream->period_size : 256;
+    if ((rc = snd_pcm_hw_params_set_period_size(stream->pcm, params, period, 0)) < 0) {
+        snd_pcm_uframes_t near = period;
+        if ((rc = snd_pcm_hw_params_set_period_size_near(stream->pcm, params, &near, 0)) < 0)
+            return rc;
+        period = near;
+    }
+    periods = stream->periods > 0 ? (unsigned int)stream->periods : 4;
+    if ((rc = snd_pcm_hw_params_set_periods(stream->pcm, params, periods, 0)) < 0) {
+        unsigned int near = periods;
+        if ((rc = snd_pcm_hw_params_set_periods_near(stream->pcm, params, &near, 0)) < 0)
+            return rc;
+        periods = near;
+    }
+    if ((rc = snd_pcm_hw_params_get_buffer_size(params, &buffer_size)) < 0)
+        return rc;
+    stream->period_size = (int)period;
+    stream->periods = (int)periods;
+    stream->buffer_size = (int)buffer_size;
+    return 0;
 }
 
 static int choose_format(AsioStream *stream)
@@ -611,10 +691,10 @@ static AsioStream *handle_to_stream(asio_handle h)
 
 static int open_alsa_device(AsioStream *stream)
 {
-    int rate_candidates[] = { 44100, 48000, 96000, 88200, 176400, 192000, 32000, 384000 };
     int i, rc, initial_rate = 0;
     int card = card_index_from_device(stream->device);
 
+    stream->pcm_configured = FALSE;
     if (stream->reserve_pid <= 0)
         stream->reserve_pid = start_device_reservation(card);
     for (i = 0; i < 40; i++) {
@@ -639,12 +719,13 @@ static int open_alsa_device(AsioStream *stream)
         return rc;
     }
 
-    stream->hw_rate_count = 0;
-    for (i = 0; i < (int)(sizeof(rate_candidates) / sizeof(rate_candidates[0])); i++) {
-        int rate = rate_candidates[i];
-        if (configure_pcm(stream, rate, FALSE) == 0 &&
-            stream->hw_rate_count < MAX_RATES)
-            stream->hw_rates[stream->hw_rate_count++] = rate;
+    rc = query_supported_rates(stream);
+    if (rc < 0) {
+        ERR("ALSA rate query failed: %s\n", snd_strerror(rc));
+        snd_pcm_close(stream->pcm);
+        stream->pcm = NULL;
+        stop_device_reservation(stream);
+        return rc;
     }
     if (!stream->hw_rate_count) {
         ERR("ALSA device '%s' has no usable rate\n", stream->device);
@@ -661,14 +742,18 @@ static int open_alsa_device(AsioStream *stream)
             if (stream->hw_rates[i] == 48000) initial_rate = 48000;
         if (!initial_rate) initial_rate = stream->hw_rates[0];
     }
-    rc = configure_pcm(stream, initial_rate, TRUE);
+    rc = query_period_constraints(stream, initial_rate);
     if (rc < 0) {
-        ERR("ALSA initial configure failed: %s\n", snd_strerror(rc));
+        ERR("ALSA period query failed: %s\n", snd_strerror(rc));
         snd_pcm_close(stream->pcm);
         stream->pcm = NULL;
         stop_device_reservation(stream);
         return rc;
     }
+    /* Defer the first hw_params until SetSampleRate() or Start(). Configuring
+     * here just to have a default rate makes the device switch clocks twice
+     * (once at Init and again when the host selects the track's rate). */
+    stream->sample_rate = initial_rate;
     __atomic_store_n(&stream->device_lost, FALSE, __ATOMIC_RELEASE);
     return 0;
 }
@@ -771,11 +856,20 @@ static NTSTATUS asio_start(void *args)
             snd_pcm_close(stream->pcm);
             stream->pcm = NULL;
         }
+        stream->pcm_configured = FALSE;
         stop_device_reservation(stream);
         if (open_alsa_device(stream) < 0) {
             free(stream->alsa_buf);
             stream->alsa_buf = NULL;
             stream->alsa_buf_size = 0;
+            params->result = ASE_HWMalfunction;
+            return STATUS_SUCCESS;
+        }
+    }
+    if (!stream->pcm_configured) {
+        int rc = configure_pcm(stream, stream->sample_rate, TRUE);
+        if (rc < 0) {
+            ERR("ALSA start configure failed: %s\n", snd_strerror(rc));
             params->result = ASE_HWMalfunction;
             return STATUS_SUCCESS;
         }
@@ -833,6 +927,7 @@ static NTSTATUS asio_stop(void *args)
             snd_pcm_close(stream->pcm);
             stream->pcm = NULL;
         }
+        stream->pcm_configured = FALSE;
         stop_device_reservation(stream);
     } else if (stream->pcm) {
         snd_pcm_prepare(stream->pcm);
@@ -932,7 +1027,7 @@ static NTSTATUS asio_set_sample_rate(void *args)
         params->result = ASE_InvalidMode;
         return STATUS_SUCCESS;
     }
-    if (rate == stream->sample_rate) {
+    if (rate == stream->sample_rate && stream->pcm_configured) {
         params->result = ASE_OK;
         return STATUS_SUCCESS;
     }
