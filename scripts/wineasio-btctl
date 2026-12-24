@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""Minimal BlueALSA lease/switch helper for WineASIO.
+
+This is the prototype for route A: stop WirePlumber's Bluetooth monitor,
+start BlueALSA, wait for the A2DP PCM, and persist the negotiated PCM
+format/rate.  `release` closes the BlueALSA ownership and hands the device
+back to WirePlumber/PipeWire.
+
+It is intentionally run as the desktop user.  System service operations use
+`sudo -n systemctl`; the installed systemd/D-Bus policy can replace that
+later without changing the WineASIO-side socket protocol.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+
+def config_dir():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "wineasio")
+
+
+def state_path():
+    return os.path.join(config_dir(), "bluealsa-state.json")
+
+
+def c_state_path():
+    return os.path.join(config_dir(), "bluealsa-state.env")
+
+
+def user_env():
+    env = os.environ.copy()
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    bus = os.path.join(env["XDG_RUNTIME_DIR"], "bus")
+    if "DBUS_SESSION_BUS_ADDRESS" not in env and os.path.exists(bus):
+        env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
+    return env
+
+
+def run(argv, check=False, capture=True, timeout=30):
+    try:
+        p = subprocess.run(
+            argv,
+            check=check,
+            stdout=subprocess.PIPE if capture else None,
+            stderr=subprocess.PIPE if capture else None,
+            text=True,
+            timeout=timeout,
+            env=user_env() if argv and argv[0] == "systemctl" else None,
+        )
+        return p.returncode, (p.stdout or ""), (p.stderr or "")
+    except FileNotFoundError:
+        return 127, "", f"{argv[0]}: not found"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"{argv[0]} timed out"
+
+
+def user_systemctl(*args):
+    return run(["systemctl", "--user", *args])
+
+
+def system_sudo(*args):
+    return run(["sudo", "-n", "systemctl", *args])
+
+
+def sudo_ok():
+    rc, _, _ = run(["sudo", "-n", "true"])
+    return rc == 0
+
+
+def active(unit):
+    rc, out, _ = user_systemctl("is-active", unit)
+    return rc == 0 and out.strip() == "active"
+
+
+def system_active(unit):
+    rc, out, _ = run(["systemctl", "is-active", unit])
+    return rc == 0 and out.strip() == "active"
+
+
+def mac_slug(mac):
+    return mac.replace(":", "_")
+
+
+def connected(mac):
+    rc, out, _ = run(["bluetoothctl", "info", mac], timeout=8)
+    return rc == 0 and re.search(r"^\s*Connected:\s*yes\s*$", out, re.M) is not None
+
+
+def bluealsa_pcm(mac):
+    """Return (path, rate, format) for the device's A2DP-source PCM."""
+    rc, out, err = run(["bluealsa-cli", "-v", "list-pcms"], timeout=8)
+    if rc != 0:
+        return None
+    slug = mac_slug(mac)
+    current = None
+    props = {}
+    records = []
+    for line in out.splitlines():
+        if line.startswith("/org/bluealsa/"):
+            if current:
+                records.append((current, props))
+            current, props = line.strip(), {}
+        elif current and ":" in line:
+            k, v = line.split(":", 1)
+            props[k.strip()] = v.strip()
+    if current:
+        records.append((current, props))
+    for path, p in records:
+        if f"dev_{slug}" in path and "a2dpsrc" in path:
+            rate = None
+            m = re.match(r"(\d+)", p.get("Sampling", ""))
+            if m:
+                rate = int(m.group(1))
+            return path, rate, p.get("Format")
+    return None
+
+
+def wait_bluealsa_pcm(mac, timeout=12.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        r = bluealsa_pcm(mac)
+        if r:
+            return r
+        time.sleep(0.2)
+    return None
+
+
+def wait_a2dp_sink(mac, timeout=10.0):
+    needle = "bluez_output." + mac_slug(mac)
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        rc, out, _ = run(["pactl", "list", "sinks", "short"])
+        if rc == 0:
+            for line in out.splitlines():
+                # HFP/HSP creates a 1ch/16k sink with the same bluez_output
+                # name.  Only the stereo 44.1/48k sink is A2DP.
+                if needle in line and "2ch" in line and ("48000Hz" in line or "44100Hz" in line):
+                    return True
+        time.sleep(0.2)
+    return False
+
+
+def read_state():
+    try:
+        with open(state_path(), "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def write_state(state):
+    os.makedirs(config_dir(), exist_ok=True)
+    tmp = state_path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, state_path())
+    env_tmp = c_state_path() + ".tmp"
+    with open(env_tmp, "w", encoding="utf-8") as f:
+        for key in ("active", "mac", "pcm", "rate", "format", "default_sink",
+                    "stop_token", "stop_deadline"):
+            value = state.get(key)
+            if value is None:
+                continue
+            if isinstance(value, bool):
+                value = 1 if value else 0
+            f.write(f"{key}={value}\n")
+    os.replace(env_tmp, c_state_path())
+
+
+def remove_state():
+    for p in (state_path(), c_state_path()):
+        try:
+            os.unlink(p)
+        except FileNotFoundError:
+            pass
+
+
+def default_sink():
+    rc, out, _ = run(["pactl", "get-default-sink"])
+    return out.strip() if rc == 0 else ""
+
+
+def set_default_sink(sink):
+    if sink:
+        run(["pactl", "set-default-sink", sink])
+
+
+def acquire(mac):
+    if not re.fullmatch(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", mac):
+        print(f"invalid MAC: {mac}", file=sys.stderr)
+        return 2
+    mac = mac.upper()
+    if not sudo_ok():
+        print("bluealsa acquire needs passwordless sudo for systemctl", file=sys.stderr)
+        return 3
+
+    old = read_state()
+    if old.get("active") and old.get("mac", "").upper() == mac:
+        pcm = bluealsa_pcm(mac)
+        if pcm and system_active("bluealsa"):
+            # A new Start inside the stop grace cancels the pending release.
+            old.pop("stop_token", None)
+            old.pop("stop_deadline", None)
+            write_state(old)
+            print(f"ACQUIRED mac={mac} rate={old.get('rate')} format={old.get('format')} (resumed)")
+            return 0
+
+    saved_default = old.get("default_sink") or default_sink()
+    had_wp = active("wireplumber@bluetooth")
+    if had_wp:
+        user_systemctl("stop", "wireplumber@bluetooth")
+
+    # restart BlueALSA after WirePlumber releases the A2DP profile; a
+    # previously running instance may have been denied profile registration.
+    system_sudo("restart", "bluealsa.service")
+    if not connected(mac):
+        run(["bluetoothctl", "connect", mac], timeout=12)
+
+    pcm = wait_bluealsa_pcm(mac, 3.0)
+    if not pcm:
+        # Switching the provider leaves a connected ACL but no fresh A2DP
+        # transport.  Reconnect once so BlueZ creates the transport again.
+        run(["bluetoothctl", "disconnect", mac], timeout=8)
+        time.sleep(0.5)
+        run(["bluetoothctl", "connect", mac], timeout=12)
+        pcm = wait_bluealsa_pcm(mac, 12.0)
+    if not pcm:
+        print("BlueALSA A2DP PCM did not appear", file=sys.stderr)
+        # Do not leave the desktop without its normal PipeWire Bluetooth path.
+        system_sudo("stop", "bluealsa.service")
+        time.sleep(0.5)
+        user_systemctl("restart", "wireplumber@bluetooth")
+        remove_state()
+        return 4
+
+    path, rate, fmt = pcm
+    write_state({
+        "active": True,
+        "mac": mac,
+        "pcm": path,
+        "rate": rate,
+        "format": fmt,
+        "default_sink": saved_default,
+        "wireplumber_bluetooth_was_active": had_wp,
+    })
+    print(f"ACQUIRED mac={mac} rate={rate} format={fmt} pcm={path}")
+    return 0
+
+
+def release(quiet=False):
+    st = read_state()
+    if not st and not system_active("bluealsa"):
+        # Grace already expired or nothing was acquired; WirePlumber is
+        # already the owner.  Avoid a gratuitous Bluetooth restart on exit.
+        remove_state()
+        if not quiet:
+            print("RELEASED")
+        return 0
+    mac = st.get("mac", "")
+    saved_default = st.get("default_sink", "")
+    # Closing BlueALSA first makes BlueZ release A2DP; starting the
+    # WirePlumber Bluetooth monitor then registers A2DP again.
+    system_sudo("stop", "bluealsa.service")
+    # Let BlueZ tear down the BlueALSA transport before WirePlumber
+    # re-registers A2DP.  Starting it immediately can leave the card on HFP.
+    time.sleep(1.0)
+    # Restart rather than start: starting a fresh monitor against a device
+    # that was just connected in HFP mode can leave the card on the headset
+    # profile.  A restart re-registers A2DP and exposes the high-quality sink.
+    user_systemctl("restart", "wireplumber@bluetooth")
+    if mac:
+        if not wait_a2dp_sink(mac, 6.0):
+            for _ in range(2):
+                run(["bluetoothctl", "disconnect", mac], timeout=8)
+                time.sleep(0.5)
+                run(["bluetoothctl", "connect", mac], timeout=12)
+                if wait_a2dp_sink(mac, 5.0):
+                    break
+                user_systemctl("restart", "wireplumber@bluetooth")
+        set_default_sink(saved_default)
+    remove_state()
+    if not quiet:
+        print("RELEASED")
+    return 0
+
+
+def stop_grace(grace_ms):
+    st = read_state()
+    if not st.get("active"):
+        return 0
+    token = f"{os.getpid()}-{time.time_ns()}"
+    st["stop_token"] = token
+    st["stop_deadline"] = time.time() + grace_ms / 1000.0
+    write_state(st)
+    subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), "_delayed_release", token],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        env=user_env(),
+    )
+    print(f"GRACE token={token} ms={grace_ms}")
+    return 0
+
+
+def delayed_release(token):
+    while True:
+        st = read_state()
+        if st.get("stop_token") != token:
+            return 0
+        try:
+            deadline = float(st.get("stop_deadline", 0))
+        except (TypeError, ValueError):
+            deadline = 0
+        now = time.time()
+        if now >= deadline:
+            return release(quiet=True)
+        time.sleep(min(0.5, max(0.05, deadline - now)))
+
+
+def status():
+    st = read_state()
+    print(json.dumps(st, ensure_ascii=False, indent=2))
+    print(f"wireplumber@bluetooth active={active('wireplumber@bluetooth')}")
+    print(f"bluealsa.service active={system_active('bluealsa')}")
+    if st.get("mac"):
+        print(f"bluealsa pcm={bluealsa_pcm(st['mac'])}")
+    return 0
+
+
+def main(argv):
+    if len(argv) < 2:
+        print("usage: wineasio-btctl {status|acquire MAC|release|stop --grace MS}", file=sys.stderr)
+        return 2
+    cmd = argv[1]
+    if cmd == "status":
+        return status()
+    if cmd == "acquire" and len(argv) == 3:
+        return acquire(argv[2])
+    if cmd == "release":
+        return release()
+    if cmd == "stop":
+        grace = 3000
+        if len(argv) >= 4 and argv[2] == "--grace":
+            grace = int(argv[3])
+        return stop_grace(grace)
+    if cmd == "_delayed_release" and len(argv) == 3:
+        return delayed_release(argv[2])
+    print("usage: wineasio-btctl {status|acquire MAC|release|stop --grace MS}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

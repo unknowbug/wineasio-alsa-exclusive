@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <ctype.h>
 #include <limits.h>
 #include <unistd.h>
 #include <signal.h>
@@ -62,6 +63,10 @@ typedef struct {
     int pcm_channels;
     int bytes_per_sample;
     BOOL pcm_configured;
+    BOOL is_bluealsa;
+    BOOL bt_acquired;
+    int bt_rate;
+    char bt_mac[32];
     int sample_rate;
     int period_size;
     int buffer_size;
@@ -112,6 +117,167 @@ static BOOL rate_list_contains(const int *rates, int count, int rate)
         if (rates[i] == rate)
             return TRUE;
     return FALSE;
+}
+
+static BOOL device_is_bluealsa(const char *device)
+{
+    return device && strncmp(device, "bluealsa:", 9) == 0;
+}
+
+static BOOL parse_bluealsa_mac(const char *device, char *mac, size_t mac_len)
+{
+    const char *p, *end;
+    size_t len, i;
+
+    if (!device || !mac || mac_len < 18)
+        return FALSE;
+    p = strstr(device, "DEV=");
+    if (!p)
+        return FALSE;
+    p += 4;
+    end = p + strcspn(p, ",; ");
+    len = (size_t)(end - p);
+    if (len != 17)
+        return FALSE;
+    for (i = 0; i < 17; i++) {
+        if (i % 3 == 2) {
+            if (p[i] != ':')
+                return FALSE;
+        } else if (!isxdigit((unsigned char)p[i])) {
+            return FALSE;
+        }
+    }
+    memcpy(mac, p, 17);
+    mac[17] = '\0';
+    for (i = 0; i < 17; i++)
+        mac[i] = (char)toupper((unsigned char)mac[i]);
+    return TRUE;
+}
+
+static const char *btctl_path(void)
+{
+    static char path[PATH_MAX];
+    const char *env = getenv("WINEASIO_BTCTL");
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    const char *fixed[] = {
+        "/usr/local/lib/wineasio/wineasio-btctl",
+        "/usr/lib/wineasio/wineasio-btctl",
+    };
+    size_t i;
+
+    if (env && env[0] && access(env, X_OK) == 0)
+        return env;
+    if (xdg && xdg[0])
+        snprintf(path, sizeof(path), "%s/wineasio/bin/wineasio-btctl", xdg);
+    else if (home && home[0])
+        snprintf(path, sizeof(path), "%s/.config/wineasio/bin/wineasio-btctl", home);
+    else
+        path[0] = '\0';
+    if (path[0] && access(path, X_OK) == 0)
+        return path;
+    for (i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
+        if (access(fixed[i], X_OK) == 0)
+            return fixed[i];
+    }
+    return "wineasio-btctl";
+}
+
+static int btctl_run(const char *arg1, const char *arg2, const char *arg3)
+{
+    const char *path = btctl_path();
+    pid_t pid;
+    int status;
+    char *argv[5];
+    int n = 0;
+
+    argv[n++] = (char *)"wineasio-btctl";
+    if (arg1) argv[n++] = (char *)arg1;
+    if (arg2) argv[n++] = (char *)arg2;
+    if (arg3) argv[n++] = (char *)arg3;
+    argv[n] = NULL;
+
+    pid = fork();
+    if (pid < 0)
+        return -1;
+    if (pid == 0) {
+        int fd = open("/dev/null", O_WRONLY);
+        if (fd >= 0) {
+            dup2(fd, STDOUT_FILENO);
+            dup2(fd, STDERR_FILENO);
+            if (fd > STDERR_FILENO)
+                close(fd);
+        }
+        if (strchr(path, '/'))
+            execv(path, argv);
+        else
+            execvp(path, argv);
+        _exit(127);
+    }
+    if (waitpid(pid, &status, 0) < 0)
+        return -1;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        return -1;
+    return 0;
+}
+
+static BOOL bt_read_state_rate(int *rate)
+{
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    char path[PATH_MAX], line[256];
+    FILE *f;
+
+    if (!rate)
+        return FALSE;
+    if (xdg && xdg[0])
+        snprintf(path, sizeof(path), "%s/wineasio/bluealsa-state.env", xdg);
+    else if (home && home[0])
+        snprintf(path, sizeof(path), "%s/.config/wineasio/bluealsa-state.env", home);
+    else
+        return FALSE;
+    f = fopen(path, "r");
+    if (!f)
+        return FALSE;
+    while (fgets(line, sizeof(line), f)) {
+        if (sscanf(line, "rate=%d", rate) == 1) {
+            fclose(f);
+            return *rate > 0;
+        }
+    }
+    fclose(f);
+    return FALSE;
+}
+
+static int btctl_acquire(AsioStream *stream)
+{
+    if (btctl_run("acquire", stream->bt_mac, NULL) < 0)
+        return -1;
+    if (!bt_read_state_rate(&stream->bt_rate))
+        return -1;
+    stream->sample_rate = stream->bt_rate;
+    stream->bt_acquired = TRUE;
+    return 0;
+}
+
+static void btctl_stop_grace(AsioStream *stream)
+{
+    char grace[32];
+    const char *env = getenv("WINEASIO_BT_IDLE_MS");
+    long ms = env && env[0] ? strtol(env, NULL, 10) : 2000;
+
+    if (ms < 0)
+        ms = 0;
+    snprintf(grace, sizeof(grace), "%ld", ms);
+    btctl_run("stop", "--grace", grace);
+}
+
+static void btctl_release(AsioStream *stream)
+{
+    if (stream->bt_acquired) {
+        btctl_run("release", NULL, NULL);
+        stream->bt_acquired = FALSE;
+    }
 }
 
 static INT64 get_system_time(void)
@@ -250,6 +416,34 @@ static BOOL read_sink_alsa_map(const char *sink, char *device, size_t device_len
     return FALSE;
 }
 
+static BOOL bluez_sink_to_pcm(const char *sink, char *device, size_t device_len)
+{
+    const char *p;
+    char mac[18];
+    size_t i;
+
+    if (!sink || strncmp(sink, "bluez_output.", 13) != 0 ||
+        device_len < 64)
+        return FALSE;
+    p = sink + 13;
+    if (strlen(p) < 17)
+        return FALSE;
+    for (i = 0; i < 17; i++) {
+        if (i % 3 == 2) {
+            if (p[i] != '_' && p[i] != ':')
+                return FALSE;
+            mac[i] = ':';
+        } else {
+            if (!isxdigit((unsigned char)p[i]))
+                return FALSE;
+            mac[i] = p[i];
+        }
+    }
+    mac[17] = '\0';
+    snprintf(device, device_len, "bluealsa:DEV=%s,PROFILE=a2dp", mac);
+    return TRUE;
+}
+
 /* Map the current PipeWire default sink to its ALSA card so the standard
  * WineASIO entry still follows the system default device, while remaining a
  * direct hw: stream. */
@@ -257,30 +451,44 @@ static void resolve_default_device(char *out, size_t out_size)
 {
     FILE *f;
     char sink[256] = "";
+    char mapped[256];
     char line[512];
     int card = -1;
     BOOL in_sink = FALSE;
 
     snprintf(out, out_size, "default");
-    {
-        char state_sink[256], mapped[256];
-        if (read_state_default_sink(state_sink, sizeof(state_sink)) &&
-            read_sink_alsa_map(state_sink, mapped, sizeof(mapped))) {
+    f = popen("LC_ALL=C pactl get-default-sink 2>/dev/null", "r");
+    if (f) {
+        if (fgets(sink, sizeof(sink), f)) {
+            pclose(f);
+            sink[strcspn(sink, "\r\n")] = '\0';
+        } else {
+            pclose(f);
+            sink[0] = '\0';
+        }
+    }
+    if (!sink[0]) {
+        /* The configured state can be stale while BlueALSA temporarily owns
+         * the A2DP transport; use it only when the runtime query is empty. */
+        if (read_state_default_sink(sink, sizeof(sink))) {
+            if (read_sink_alsa_map(sink, mapped, sizeof(mapped))) {
+                snprintf(out, out_size, "%s", mapped);
+                return;
+            }
+            if (bluez_sink_to_pcm(sink, out, out_size))
+                return;
+        }
+    }
+    if (sink[0]) {
+        if (read_sink_alsa_map(sink, mapped, sizeof(mapped))) {
             snprintf(out, out_size, "%s", mapped);
             return;
         }
-    }
-    f = popen("LC_ALL=C pactl get-default-sink 2>/dev/null", "r");
-    if (!f)
-        return;
-    if (!fgets(sink, sizeof(sink), f)) {
-        pclose(f);
+        if (bluez_sink_to_pcm(sink, out, out_size))
+            return;
+    } else {
         return;
     }
-    pclose(f);
-    sink[strcspn(sink, "\r\n")] = '\0';
-    if (!sink[0])
-        return;
 
     f = popen("LC_ALL=C pactl list sinks 2>/dev/null", "r");
     if (!f)
@@ -727,6 +935,14 @@ static int open_alsa_device(AsioStream *stream)
         stop_device_reservation(stream);
         return rc;
     }
+    if (stream->is_bluealsa) {
+        /* BlueALSA's ALSA plugin accepts many rates but the A2DP transport
+         * has one current sampling frequency; changing it can renegotiate
+         * the codec or fail.  Expose only the transport's actual rate so the
+         * ASIO endpoint behaves like a fixed-format exclusive device. */
+        stream->hw_rate_count = 1;
+        stream->hw_rates[0] = stream->bt_rate;
+    }
     if (!stream->hw_rate_count) {
         ERR("ALSA device '%s' has no usable rate\n", stream->device);
         snd_pcm_close(stream->pcm);
@@ -780,8 +996,20 @@ static NTSTATUS asio_init(void *args)
         snprintf(stream->device, sizeof(stream->device), "%s", params->config.sink);
     else
         resolve_default_device(stream->device, sizeof(stream->device));
+    if (device_is_bluealsa(stream->device)) {
+        stream->is_bluealsa = TRUE;
+        if (!parse_bluealsa_mac(stream->device, stream->bt_mac, sizeof(stream->bt_mac)) ||
+            btctl_acquire(stream) < 0) {
+            ERR("BlueALSA acquire failed for '%s'\n", stream->device);
+            btctl_run("release", NULL, NULL);
+            free(stream);
+            params->result = ASE_NotPresent;
+            return STATUS_SUCCESS;
+        }
+    }
     rc = open_alsa_device(stream);
     if (rc < 0) {
+        btctl_release(stream);
         free(stream->alsa_buf);
         free(stream);
         params->result = (rc == -EBUSY || rc == -ENODEV) ? ASE_NotPresent
@@ -793,6 +1021,7 @@ static NTSTATUS asio_init(void *args)
     stream->event_fd = eventfd(0, EFD_NONBLOCK);
     if (stream->event_fd < 0) {
         snd_pcm_close(stream->pcm);
+        btctl_release(stream);
         stop_device_reservation(stream);
         free(stream->alsa_buf);
         free(stream);
@@ -827,7 +1056,13 @@ static NTSTATUS asio_exit(void *args)
         pthread_join(stream->audio_thread, NULL);
         stream->thread_started = FALSE;
     }
-    if (stream->pcm) snd_pcm_close(stream->pcm);
+    if (stream->pcm) {
+        snd_pcm_close(stream->pcm);
+        stream->pcm = NULL;
+    }
+    stream->pcm_configured = FALSE;
+    if (stream->is_bluealsa)
+        btctl_release(stream);
     stop_device_reservation(stream);
     if (stream->event_fd >= 0) close(stream->event_fd);
     pthread_mutex_destroy(&stream->callback_lock);
@@ -858,6 +1093,12 @@ static NTSTATUS asio_start(void *args)
         }
         stream->pcm_configured = FALSE;
         stop_device_reservation(stream);
+        if (stream->is_bluealsa) {
+            if (btctl_acquire(stream) < 0) {
+                params->result = ASE_NotPresent;
+                return STATUS_SUCCESS;
+            }
+        }
         if (open_alsa_device(stream) < 0) {
             free(stream->alsa_buf);
             stream->alsa_buf = NULL;
@@ -922,7 +1163,17 @@ static NTSTATUS asio_stop(void *args)
         pthread_join(stream->audio_thread, NULL);
         stream->thread_started = FALSE;
     }
-    if (__atomic_load_n(&stream->device_lost, __ATOMIC_ACQUIRE)) {
+    if (stream->is_bluealsa) {
+        /* Keep the BlueALSA/A2DP owner alive during a short grace period so
+         * a host track change (Stop -> Start) does not reconnect Bluetooth.
+         * The helper releases the transport if no Start arrives in time. */
+        if (stream->pcm) {
+            snd_pcm_close(stream->pcm);
+            stream->pcm = NULL;
+        }
+        stream->pcm_configured = FALSE;
+        btctl_stop_grace(stream);
+    } else if (__atomic_load_n(&stream->device_lost, __ATOMIC_ACQUIRE)) {
         if (stream->pcm) {
             snd_pcm_close(stream->pcm);
             stream->pcm = NULL;
@@ -1025,6 +1276,13 @@ static NTSTATUS asio_set_sample_rate(void *args)
     }
     if (stream->state == Running) {
         params->result = ASE_InvalidMode;
+        return STATUS_SUCCESS;
+    }
+    if (stream->is_bluealsa && !stream->pcm) {
+        /* Stop closed the PCM but kept the BlueALSA transport for the grace
+         * window.  Start() will reopen/configure it at this fixed rate. */
+        stream->sample_rate = rate;
+        params->result = ASE_OK;
         return STATUS_SUCCESS;
     }
     if (rate == stream->sample_rate && stream->pcm_configured) {

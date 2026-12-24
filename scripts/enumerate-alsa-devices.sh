@@ -109,6 +109,38 @@ done < <(awk -v all="$ALL" '
         printf "%d|%s|%s\n", card, id, name
     }' /proc/asound/cards)
 
+# Bluetooth A2DP source devices exposed through the BlueALSA backend.  The
+# registry entry carries the MAC; the helper resolves the actual PCM and its
+# transport rate when the ASIO device is opened.
+if command -v bluetoothctl >/dev/null 2>&1 && command -v bluealsa-cli >/dev/null 2>&1; then
+    while IFS='|' read -r mac bname; do
+        [ -n "$mac" ] || continue
+        info=$(timeout 5 bluetoothctl info "$mac" 2>/dev/null || true)
+        if ! printf '%s\n' "$info" | grep -q 'Paired: yes'; then
+            continue
+        fi
+        if ! printf '%s\n' "$info" | grep -qE '0000110b|0000110d'; then
+            continue
+        fi
+        key="bluealsa:${mac}"
+        slot=$(find_slot "$key") || {
+            echo "WineASIO: slot table full, skipping $key" >&2
+            continue
+        }
+        disp="Bluetooth: ${bname:-$mac}"
+        desc="WineASIO Driver (${disp})"
+        devstr="bluealsa:DEV=${mac},PROFILE=a2dp"
+        "$WINE_BIN" reg add "HKLM\\Software\\WineASIO\\Devices\\${slot}" \
+            /v Name /d "$disp" /f >/dev/null
+        "$WINE_BIN" reg add "HKLM\\Software\\WineASIO\\Devices\\${slot}" \
+            /v Description /d "$desc" /f >/dev/null
+        "$WINE_BIN" reg add "HKLM\\Software\\WineASIO\\Devices\\${slot}" \
+            /v Device /d "$devstr" /f >/dev/null
+        echo "WineASIO slot $slot: $devstr ($disp)"
+        found=$((found + 1))
+    done < <(bluetoothctl devices 2>/dev/null | awk '/^Device /{print $2 "|" substr($0, index($0,$3))}')
+fi
+
 # Build the runtime sink-name -> ALSA device map used without invoking pactl.
 : > "$SINKMAP"
 if command -v pactl >/dev/null 2>&1; then
@@ -137,4 +169,4 @@ if command -v pactl >/dev/null 2>&1; then
         END { flush() }')
 fi
 
-echo "WineASIO: configured $found ALSA playback device(s); sink map: $SINKMAP"
+echo "WineASIO: configured $found playback device(s); sink map: $SINKMAP"

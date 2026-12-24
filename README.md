@@ -39,10 +39,19 @@ ASIO slot across unplug/replug. The registry ASIO key names are `WineASIO` and
 card name.
 
 The standard `WineASIO` entry follows the system default sink. The backend
-first reads WirePlumber's `default-nodes` state file and the sink-to-ALSA map
-written by the enumeration script (`pipewire-sink-map.conf`), and falls back to
-`pactl` only when that state is absent. A default sink with no ALSA card (for
-example Bluetooth) falls back to the shared ALSA `default` PCM.
+reads the runtime default from `pactl`, then maps it through the
+sink-to-ALSA map written by the enumeration script
+(`pipewire-sink-map.conf`); WirePlumber's `default-nodes` state is used as a
+fallback when `pactl` is unavailable. A `bluez_output.*` default sink is
+mapped to its BlueALSA PCM (`bluealsa:DEV=<MAC>,PROFILE=a2dp`) instead of the
+shared ALSA `default` PCM.
+
+Bluetooth is an optional backend. `scripts/enumerate-alsa-devices.sh` also
+adds paired A2DP-capable devices when `bluealsa-cli` and `bluetoothctl` are
+present. With `WINEASIO_BLUETOOTH=1`, `scripts/register-wineasio.sh` installs
+the `wineasio-btctl` helper and enables the reversible WirePlumber split
+profile. See [docs/BLUETOOTH.md](docs/BLUETOOTH.md) for the route-A lifecycle,
+grace period, permissions, measured provider-switch times, and limits.
 
 After upgrading from an earlier build with the hardcoded `WineASIO XMOS` /
 `WineASIO Behringer` keys, reselect the ASIO device once in the host. A newly
@@ -59,6 +68,7 @@ restarting the host.
 - Dynamic registration: XMOS and the PCM2902 are discovered as slots 1 and 2; the ASIO registry keys are `WineASIO 1` and `WineASIO 2` with card-specific descriptions.
 - Default sink mapping was verified from a WirePlumber `default-nodes` state file plus the generated sink map, with `pactl` absent from that path.
 - Device loss sets `device_lost`; `Stop` closes the PCM and releases the reservation, and the next `Start` reopens and re-reserves the device. `GetErrorMessage` returns a concrete message for unavailable/hardware errors.
+- BlueALSA Bluetooth (experimental): Shure BT2 verified as `S16_LE`, SBC, 44.1/48 kHz; a second client gets `EBUSY`. Stop/Start within the grace reuses the A2DP transport; a long idle or process exit returns the card to WirePlumber.
 
 ## Optional tuning: CPU governor
 

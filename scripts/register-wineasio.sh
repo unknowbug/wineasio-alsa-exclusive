@@ -44,6 +44,11 @@ if [ -f "$SYSTEM32/wineasio64.dll" ]; then
 fi
 cp -f "$DLL" "$SYSTEM32/wineasio64.dll"
 
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/wineasio"
+mkdir -p "$CONFIG_DIR/bin"
+install -m 0755 "$ROOT/scripts/wineasio-btctl" "$CONFIG_DIR/bin/wineasio-btctl"
+install -m 0755 "$ROOT/scripts/wineasio-bluetooth-setup.sh" "$CONFIG_DIR/bin/wineasio-bluetooth-setup.sh"
+
 export WINEPREFIX
 export WINEDLLPATH="$ROOT/dist/lib/wine"
 export WINEDEBUG=-all
@@ -57,3 +62,7 @@ fi
 
 "$WINE_BIN" regsvr32 /s wineasio64.dll
 "$WINE_BIN" reg query 'HKLM\Software\ASIO\WineASIO'
+
+if [ "${WINEASIO_BLUETOOTH:-0}" = "1" ]; then
+    "$CONFIG_DIR/bin/wineasio-bluetooth-setup.sh" enable
+fi

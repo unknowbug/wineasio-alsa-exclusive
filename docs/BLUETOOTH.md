@@ -1,0 +1,133 @@
+# Bluetooth (BlueALSA) backend — route A
+
+Status: experimental, working on the development machine with a Shure BT2.
+This is the Linux analogue of Windows WASAPI Exclusive on a Bluetooth
+endpoint, not a bit-perfect or USB-level direct path.
+
+## Goal
+
+- An explicit Bluetooth ASIO device opens an ALSA PCM provided by BlueALSA:
+  `bluealsa:DEV=XX:XX:XX:XX:XX:XX,PROFILE=a2dp`.
+- WineASIO opens that PCM directly instead of going through the PipeWire
+  Bluetooth graph.  BlueALSA's default single-client PCM gives `EBUSY` to a
+  second client, so this has the "exclusive endpoint" behaviour of WASAPI
+  Exclusive.
+- A2DP encoding, BlueZ and the Bluetooth link remain in the path.  The result
+  is lossy and is not a replacement for wired ALSA `hw:` output.
+- On Stop, WineASIO closes the PCM but keeps the BlueALSA/A2DP ownership for a
+  configurable grace period.  A Start inside that window resumes without an
+  A2DP reconnect.  If the grace expires, or the ASIO host exits, BlueALSA is
+  stopped and WirePlumber/PipeWire takes the Bluetooth device back.
+
+## WirePlumber split mode
+
+BlueZ allows one owner of an A2DP profile.  PipeWire/WirePlumber and BlueALSA
+cannot own the same A2DP profile at the same time.  The setup script switches
+WirePlumber to split instances:
+
+- `wireplumber.service` (main) is masked in the user scope.
+- `wireplumber@policy`, `wireplumber@audio`, `wireplumber@video-capture` stay
+  active.
+- `wireplumber@bluetooth` is the normal Bluetooth owner.  The WineASIO helper
+  stops it while BlueALSA owns the device.
+
+The script is reversible:
+
+```sh
+scripts/wineasio-bluetooth-setup.sh enable
+scripts/wineasio-bluetooth-setup.sh status
+scripts/wineasio-bluetooth-setup.sh disable
+```
+
+`disable` restores the original single-instance `wireplumber.service`.
+
+## Install
+
+On Debian/Deepin:
+
+```sh
+sudo apt install bluez-alsa-utils
+WINEASIO_BLUETOOTH=1 WINEPREFIX=/path/to/prefix scripts/register-wineasio.sh
+```
+
+`register-wineasio.sh` copies `wineasio-btctl` and
+`wineasio-bluetooth-setup.sh` to
+`${XDG_CONFIG_HOME:-$HOME/.config}/wineasio/bin/`, enumerates both wired ALSA
+devices and paired A2DP-capable Bluetooth devices, and (with
+`WINEASIO_BLUETOOTH=1`) enables the split profile.  The D-Bus policy file is
+written for the desktop user because the Debian BlueALSA policy only grants
+root and the `audio` group.
+
+The current prototype helper uses `sudo -n systemctl` for the system
+`bluealsa.service`.  A production install can replace this with a small
+system service or a narrow polkit rule; the WineASIO side only executes
+`wineasio-btctl`.
+
+## Runtime
+
+The standard `WineASIO` entry follows the default sink.  A `bluez_output.*`
+default sink is mapped to its BlueALSA PCM; other sinks map to `hw:` as
+before.  Bluetooth devices also get explicit slot entries in the registry:
+
+```text
+HKLM\Software\WineASIO\Devices\<slot>
+    Device  bluealsa:DEV=<MAC>,PROFILE=a2dp
+```
+
+The helper state is written to
+`~/.config/wineasio/bluealsa-state.{json,env}`.  The `.env` file is read by
+the Unix backend to learn the A2DP transport's current rate.  BlueALSA
+temporarily reconfigures its transport; WineASIO exposes that negotiated rate
+as the endpoint's supported rate.  Do not treat the PCM as a fixed 48 kHz
+device.
+
+Useful environment variables:
+
+```text
+WINEASIO_BT_IDLE_MS    Stop grace in milliseconds (default 2000)
+WINEASIO_BTCTL         Override the helper path (development/testing)
+```
+
+Manual control:
+
+```sh
+~/.config/wineasio/bin/wineasio-btctl status
+~/.config/wineasio/bin/wineasio-btctl acquire 00:0E:DD:0B:4E:A1
+~/.config/wineasio/bin/wineasio-btctl release
+```
+
+## Measured on the development machine (Shure BT2)
+
+- BlueALSA PCM: `S16_LE`, SBC, current transport 44.1/48 kHz.
+- Second client opening the same PCM: `EBUSY`.
+- Acquire (WirePlumber -> BlueALSA): about 1.2 s, including the A2DP
+  transport setup.
+- Stop -> Start inside the grace: about 60–90 ms, no A2DP reconnect.
+- Release (BlueALSA -> WirePlumber/PipeWire): typically 3–4 s when WirePlumber
+  re-registers A2DP; if the card falls back to HFP, the helper reconnects the
+  device and may take longer.  This provider hand-back is the main latency
+  limitation of route A.
+
+## Limits
+
+- The A2DP transport is lossy; this cannot be bit-perfect.
+- BlueALSA's single-client rule is a daemon resource limit, not a formal
+  ALSA exclusive-mode API; it is operationally equivalent for our purpose.
+- The negotiated A2DP sampling rate is the endpoint's rate.  Changing the
+  transport rate at runtime is not always accepted by the device; the current
+  prototype exposes the acquired transport rate rather than pretending the
+  PCM supports every rate.
+- Stop grace trades a faster return to PipeWire against no reconnect on track
+  changes.  Tune `WINEASIO_BT_IDLE_MS`.
+- If another application needs Bluetooth while the grace is active, it waits
+  until the grace expires and the helper completes the hand-back.
+
+## Rollback
+
+```sh
+scripts/wineasio-bluetooth-setup.sh disable
+sudo systemctl disable --now bluealsa.service
+```
+
+The wired ALSA `hw:` path is unchanged; no Bluetooth setup is required for
+USB/PCIe/HDA/HDMI audio.
