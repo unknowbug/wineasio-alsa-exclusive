@@ -1032,24 +1032,35 @@ static NTSTATUS asio_init(void *args)
     else
         resolve_default_device(stream->device, sizeof(stream->device));
     if (device_is_bluealsa(stream->device)) {
+        int min_period;
         stream->is_bluealsa = TRUE;
-        if (!parse_bluealsa_mac(stream->device, stream->bt_mac, sizeof(stream->bt_mac)) ||
-            btctl_acquire(stream) < 0) {
-            ERR("BlueALSA acquire failed for '%s'\n", stream->device);
-            btctl_run("release", NULL, NULL);
+        if (!parse_bluealsa_mac(stream->device, stream->bt_mac, sizeof(stream->bt_mac))) {
+            ERR("Invalid BlueALSA device '%s'\n", stream->device);
             free(stream);
-            params->result = ASE_NotPresent;
+            params->result = ASE_InvalidParameter;
             return STATUS_SUCCESS;
         }
-    }
-    rc = open_alsa_device(stream);
-    if (rc < 0) {
-        btctl_release(stream);
-        free(stream->alsa_buf);
-        free(stream);
-        params->result = (rc == -EBUSY || rc == -ENODEV) ? ASE_NotPresent
-                                                          : ASE_HWMalfunction;
-        return STATUS_SUCCESS;
+        /* Initialization is also used by hosts to enumerate ASIO drivers.
+         * Do not switch the A2DP provider here: a Bluetooth Init must be
+         * cheap and side-effect free.  Acquire/open happens at SetSampleRate
+         * or Start instead. */
+        stream->bt_rate = bt_fixed_rate();
+        stream->sample_rate = stream->bt_rate;
+        stream->hw_rate_count = 1;
+        stream->hw_rates[0] = stream->bt_rate;
+        min_period = (stream->bt_rate + 99) / 100; /* BlueALSA 10 ms minimum */
+        if (stream->period_size < min_period)
+            stream->period_size = min_period;
+        stream->buffer_size = stream->period_size * stream->periods;
+    } else {
+        rc = open_alsa_device(stream);
+        if (rc < 0) {
+            free(stream->alsa_buf);
+            free(stream);
+            params->result = (rc == -EBUSY || rc == -ENODEV) ? ASE_NotPresent
+                                                              : ASE_HWMalfunction;
+            return STATUS_SUCCESS;
+        }
     }
 
     pthread_mutex_init(&stream->callback_lock, NULL);
@@ -1314,11 +1325,18 @@ static NTSTATUS asio_set_sample_rate(void *args)
         return STATUS_SUCCESS;
     }
     if (stream->is_bluealsa && !stream->pcm) {
-        /* Stop closed the PCM but kept the BlueALSA transport for the grace
-         * window.  Start() will reopen/configure it at this fixed rate. */
+        /* Init is intentionally lazy.  SetSampleRate is the first point where
+         * the host commits to a playback format, so acquire BlueALSA and open
+         * the PCM here; Start() can also do it if SetSampleRate was skipped. */
+        if (btctl_acquire(stream) < 0) {
+            params->result = ASE_NotPresent;
+            return STATUS_SUCCESS;
+        }
+        if (open_alsa_device(stream) < 0) {
+            params->result = ASE_HWMalfunction;
+            return STATUS_SUCCESS;
+        }
         stream->sample_rate = rate;
-        params->result = ASE_OK;
-        return STATUS_SUCCESS;
     }
     if (rate == stream->sample_rate && stream->pcm_configured) {
         params->result = ASE_OK;
