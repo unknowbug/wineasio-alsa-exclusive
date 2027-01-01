@@ -128,6 +128,69 @@ apply_usb_audio_irq() {
     done
 }
 
+# cpuidle state directories: modern kernels expose them per CPU, older ones
+# only under /sys/devices/system/cpu/cpuidle.
+cstate_dirs() {
+    if [ -d /sys/devices/system/cpu/cpu0/cpuidle ]; then
+        for d in /sys/devices/system/cpu/cpu*/cpuidle; do
+            [ -d "$d" ] || continue
+            echo "$d"
+        done
+    elif [ -d /sys/devices/system/cpu/cpuidle ]; then
+        echo /sys/devices/system/cpu/cpuidle
+    fi
+}
+
+list_cstates() {
+    base=
+    for d in $(cstate_dirs); do
+        base=$d
+        break
+    done
+    [ -n "$base" ] || { echo "cpuidle state information not available" >&2; exit 1; }
+    for st in "$base"/state*; do
+        [ -r "$st/name" ] || continue
+        printf '%s\t%s\t%s\t%s\n' "${st##*/}" "$(cat "$st/name" 2>/dev/null)" \
+            "$(cat "$st/latency" 2>/dev/null)" "$(cat "$st/disable" 2>/dev/null || echo 0)"
+    done
+}
+
+set_cstates() {
+    limit=${1:-}
+    case "$limit" in ''|*[!0-9]*) echo "invalid C-state latency limit: $limit" >&2; exit 2 ;; esac
+    [ "$limit" -le 1000000 ] || { echo "C-state latency limit must be 0..1000000 us" >&2; exit 2; }
+    changed=
+    for d in $(cstate_dirs); do
+        for st in "$d"/state*; do
+            [ -r "$st/latency" ] || continue
+            [ -w "$st/disable" ] || continue
+            changed=1
+            latency=$(cat "$st/latency" 2>/dev/null || echo 0)
+            if [ "$latency" -gt "$limit" ]; then
+                value=1
+            else
+                value=0
+            fi
+            printf '%s\n' "$value" > "$st/disable"
+        done
+    done
+    [ -n "$changed" ] || { echo "no cpuidle disable files found" >&2; exit 1; }
+    list_cstates
+}
+
+reset_cstates() {
+    changed=
+    for d in $(cstate_dirs); do
+        for st in "$d"/state*; do
+            [ -w "$st/disable" ] || continue
+            changed=1
+            printf '0\n' > "$st/disable"
+        done
+    done
+    [ -n "$changed" ] || { echo "no cpuidle disable files found" >&2; exit 1; }
+    list_cstates
+}
+
 case "$cmd" in
     governors)
         available_governors
@@ -160,8 +223,19 @@ case "$cmd" in
         require_root
         apply_usb_audio_irq "${2:-}"
         ;;
+    cstates)
+        list_cstates
+        ;;
+    apply-cstates)
+        require_root
+        set_cstates "${2:-}"
+        ;;
+    reset-cstates)
+        require_root
+        reset_cstates
+        ;;
     *)
-        echo "usage: wineasio-admin {governors|set-governor GOV|get-rt-throttle|set-rt-throttle US|usb-audio-irqs|get-irq-affinity IRQ|set-irq-affinity IRQ CPUS|apply-usb-audio-irq CPUS}" >&2
+        echo "usage: wineasio-admin {governors|set-governor GOV|get-rt-throttle|set-rt-throttle US|usb-audio-irqs|get-irq-affinity IRQ|set-irq-affinity IRQ CPUS|apply-usb-audio-irq CPUS|cstates|apply-cstates US|reset-cstates}" >&2
         exit 2
         ;;
 esac

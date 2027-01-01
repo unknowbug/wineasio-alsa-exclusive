@@ -22,12 +22,15 @@ no mixing, no volume processing, no dither; unsupported rates return
 - USB audio xHCI IRQ discovery and affinity (`wineasio-admin` / `wineasio-ctl`
   / control panel): `irq_cpus`, `apply-usb-audio-irq`; validated on the
   reference machine (IRQ count moved to the pinned CPU).
+- C-state latency limit (`cstate_max_latency`, `apply-cstates` /
+  `reset-cstates`): per-CPU cpuidle state disable by exit latency; validated
+  on the reference machine (`cstate_max_latency=20` disables C3 at 350 µs,
+  keeps C1/C2).
 - 32-bit PE build compiles; runtime validation still pending.
 
 ## Pending — system scheduling and power
 
-- Test C-state options (keep C1, disable deeper states; or `cpu_dma_latency`
-  / PM QoS).
+- Evaluate `/dev/cpu_dma_latency` (PM QoS) as an alternative to cpuidle disable.
 - Test global USB autosuspend / per-device delay; current devices already
   `power/control=on`.
 - If `threadirqs` is used, set the xHCI IRQ thread priority above `SCHED_FIFO 80`.

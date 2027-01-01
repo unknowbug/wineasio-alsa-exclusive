@@ -9,12 +9,13 @@ DEFAULTS = {
     "rt_priority": 80,
     "audio_cpu": -1,
     "irq_cpus": "",
+    "cstate_max_latency": -1,
     "bt_rate": 44100,
     "bt_idle_ms": 2000,
 }
 
 ORDER = ("period_frames", "periods", "rt_priority", "audio_cpu", "irq_cpus",
-         "bt_rate", "bt_idle_ms")
+         "cstate_max_latency", "bt_rate", "bt_idle_ms")
 
 
 def config_dir():
@@ -101,6 +102,9 @@ def validate(key, value):
         ncpu = os.cpu_count() or 1
         if value != -1 and not 0 <= value < ncpu:
             raise ValueError(f"audio_cpu must be -1 or 0..{ncpu - 1}")
+    if key == "cstate_max_latency":
+        if value != -1 and not 0 <= value <= 1000000:
+            raise ValueError("cstate_max_latency must be -1 (unmanaged) or 0..1000000")
     if key == "bt_rate" and value not in (44100, 48000):
         raise ValueError("bt_rate must be 44100 or 48000")
     if key == "bt_idle_ms" and not 0 <= value <= 60000:

@@ -93,11 +93,14 @@ sink，再用枚举脚本生成的 `pipewire-sink-map.conf` 映射到 ALSA 设�
 - 有线/蓝牙首选 period 帧数、period 数；
 - 音频线程 RT 优先级（0 为关闭）；
 - 音频线程绑核（`audio_cpu`，-1 为不限）；
+- xHCI IRQ 亲和性（`irq_cpus`）和 C-state 延迟上限（`cstate_max_latency`，
+  -1 为不管理）；
 - 蓝牙固定采样率；
 - 蓝牙 Stop 后的交接 grace。
 
-CPU / 系统页显示当前 governor、`sched_rt_runtime_us` 和 USB 音频 xHCI IRQ 的
-亲和性，通过 `pkexec` 调用窄权限的 `wineasio-admin` helper 应用修改。详见
+CPU / 系统页显示当前 governor、`sched_rt_runtime_us`、USB 音频 xHCI IRQ 的
+亲和性和 cpuidle 状态，通过 `pkexec` 调用窄权限的 `wineasio-admin` helper
+应用修改。详见
 [docs/CONTROL_PANEL.md](docs/CONTROL_PANEL.md) 和
 [docs/SYSTEM_TUNING.md](docs/SYSTEM_TUNING.md)。
 

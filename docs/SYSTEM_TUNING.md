@@ -111,8 +111,8 @@ grep . /sys/devices/system/cpu/cpu*/acpi_cppc/highest_perf
 
 CPU numbering does not encode physical topology, and which CPU is "better"
 depends on the machine: SMT siblings, CCD/L3 grouping and CPPC scores all
-vary. The reference machine currently uses `irq_cpus=0` and `audio_cpu=1` as
-its starting point; that is not a universal rule.
+vary. The reference machine's starting point is `irq_cpus=0` with
+`audio_cpu` on a different physical core; that is not a universal rule.
 
 IRQ affinity is a runtime setting: the kernel resets it on reboot while
 `irq_cpus` stays in `settings.conf`. Re-apply with `wineasio-ctl apply-irq`,
@@ -135,6 +135,35 @@ WantedBy=multi-user.target
 Run it after the device is connected (at boot or after hotplug). Verify with
 `grep xhci /proc/interrupts` (only the pinned CPU's column should increase)
 and `cat /proc/irq/<N>/smp_affinity_list`.
+
+## C-state latency limit
+
+`cstates` lists the cpuidle states with their exit latency (microseconds) and
+disable flag:
+
+```sh
+wineasio-admin cstates
+# state0	POLL	0	0
+# state1	C1	1	0
+# state2	C2	18	0
+# state3	C3	350	0
+```
+
+`cstate_max_latency` in `settings.conf` (`-1` = unmanaged, the default)
+disables every cpuidle state whose exit latency is above the value on all
+CPUs:
+
+```sh
+wineasio-ctl set-cstate-limit 20   # save and apply now
+wineasio-ctl apply-cstates         # re-apply the saved value (e.g. after boot)
+wineasio-admin reset-cstates       # re-enable all states
+```
+
+The reference machine's starting point is `cstate_max_latency=20`: C1 (1 µs)
+and C2 (18 µs) stay enabled, C3 (350 µs) is disabled. This is a runtime
+setting; the kernel resets it on reboot and the value stays in
+`settings.conf`. `/dev/cpu_dma_latency` (PM QoS) is an alternative mechanism:
+a process opens it, writes a latency in microseconds, and keeps the fd open.
 
 CPU governor, C-state, and CPU-affinity changes are measurable trade-offs: change one item at a time and keep the previous values for rollback. Results can vary with CPU model, firmware/boost behavior, motherboard/power delivery, USB controller, and possibly CPU clock generation or oscillator behavior.
 

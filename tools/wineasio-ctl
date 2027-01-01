@@ -63,6 +63,8 @@ def status():
         print("  " + line.strip())
     rc, throttle = run(["cat", "/proc/sys/kernel/sched_rt_runtime_us"])
     print(f"sched_rt_runtime_us={throttle if rc == 0 else '?'}")
+    for line in cstate_table():
+        print("cstate=" + line.replace("\t", " "))
     rc, wp = run(["systemctl", "--user", "is-active", "wireplumber@bluetooth"])
     rc2, ba = run(["systemctl", "is-active", "bluealsa"])
     print(f"wireplumber@bluetooth={'active' if wp == 'active' else wp or '?'}")
@@ -98,9 +100,32 @@ def apply_irq():
     return privileged(["apply-usb-audio-irq", cpus])
 
 
+def cstate_table():
+    rc, out = run([admin_path(), "cstates"])
+    return out.splitlines() if rc == 0 else []
+
+
+def cstates():
+    rows = cstate_table()
+    if not rows:
+        print("cpuidle state information not available")
+        return 1
+    for line in rows:
+        print(line)
+    return 0
+
+
+def apply_cstates():
+    limit = load_settings()["cstate_max_latency"]
+    if limit < 0:
+        print("cstate_max_latency is -1 (unmanaged); nothing applied", file=sys.stderr)
+        return 2
+    return privileged(["apply-cstates", str(limit)])
+
+
 def main(argv):
     usage = ("usage: wineasio-ctl {list|get KEY|set KEY VALUE|status|apply-bluetooth"
-             "|irqs|set-irq-affinity CPUS|apply-irq}")
+             "|irqs|set-irq-affinity CPUS|apply-irq|cstates|set-cstate-limit US|apply-cstates}")
     if len(argv) < 2:
         print(usage, file=sys.stderr)
         return 2
@@ -144,6 +169,21 @@ def main(argv):
         return privileged(["apply-usb-audio-irq", cpus])
     if cmd == "apply-irq":
         return apply_irq()
+    if cmd == "cstates":
+        return cstates()
+    if cmd == "set-cstate-limit" and len(argv) == 3:
+        try:
+            save_settings({"cstate_max_latency": argv[2]})
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
+        limit = load_settings()["cstate_max_latency"]
+        if limit < 0:
+            print("cstate_max_latency=-1 (unmanaged); C-states left unchanged")
+            return 0
+        return privileged(["apply-cstates", str(limit)])
+    if cmd == "apply-cstates":
+        return apply_cstates()
     print(usage, file=sys.stderr)
     return 2
 

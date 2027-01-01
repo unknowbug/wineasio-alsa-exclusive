@@ -70,8 +70,9 @@ Panel** button launches it. `wineasio-ctl` is the matching CLI. They edit
 `~/.config/wineasio/settings.conf`, which controls preferred period frames,
 periods, audio-thread RT priority and CPU affinity, Bluetooth fixed rate and
 Bluetooth stop grace. The CPU/system page reads the current governor,
-`sched_rt_runtime_us` and the USB-audio xHCI IRQ affinity, and applies changes
-through the narrow `pkexec`-run `wineasio-admin` helper. See
+`sched_rt_runtime_us`, the USB-audio xHCI IRQ affinity and the cpuidle states,
+and applies changes through the narrow `pkexec`-run `wineasio-admin` helper.
+See
 [docs/CONTROL_PANEL.md](docs/CONTROL_PANEL.md) and
 [docs/SYSTEM_TUNING.md](docs/SYSTEM_TUNING.md).
 

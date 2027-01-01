@@ -30,6 +30,7 @@ periods=4
 rt_priority=80
 audio_cpu=-1
 irq_cpus=
+cstate_max_latency=-1
 bt_rate=44100
 bt_idle_ms=2000
 ```
@@ -41,6 +42,7 @@ bt_idle_ms=2000
 | `rt_priority` | 0..99 | `SCHED_FIFO` priority for the audio thread; 0 disables RT. Requires `RLIMIT_RTPRIO` at least this high. |
 | `audio_cpu` | -1 or 0..N-1 | CPU the ALSA audio thread is pinned to; -1 = no affinity. Read at stream Init. |
 | `irq_cpus` | CPU list, e.g. `0` or `0-3,8`; empty = unmanaged | CPU list applied to the xHCI IRQ(s) of USB audio-class devices via `wineasio-admin`. |
+| `cstate_max_latency` | -1 or 0..1000000 | Disable every cpuidle state whose exit latency (µs) is above this value on all CPUs; -1 = unmanaged. Runtime only. |
 | `bt_rate` | 44100 or 48000 | Fixed BlueALSA/ASIO endpoint rate. The setup script writes `--a2dp-force-audio-cd` for 44100. |
 | `bt_idle_ms` | 0..60000 | Grace after Stop before BlueALSA hands the A2DP device back to WirePlumber. |
 
@@ -54,8 +56,9 @@ DSP resampler.
 - Buffer, RT priority, `audio_cpu`, Bluetooth rate and grace: next ASIO stream
   / Foobar restart.
 - CPU governor, `sched_rt_runtime_us`, and IRQ affinity (`set-irq-affinity` /
-  `apply-irq`): immediate system changes. IRQ affinity is runtime only; the
-  kernel resets it on reboot, `irq_cpus` stays in `settings.conf`.
+  `apply-irq`), C-state limit (`set-cstate-limit` / `apply-cstates`): immediate
+  system changes. IRQ affinity and C-state limits are runtime only; the kernel
+  resets them on reboot, the values stay in `settings.conf`.
 - Bluetooth rate changes also require `wineasio-bluetooth-setup.sh enable`
   (the panel's **Apply Bluetooth rate** button does this; it reloads the
   BlueALSA drop-in and restarts WirePlumber/BlueALSA as needed).
@@ -71,6 +74,9 @@ DSP resampler.
 ~/.config/wineasio/bin/wineasio-ctl irqs
 ~/.config/wineasio/bin/wineasio-ctl set-irq-affinity 0
 ~/.config/wineasio/bin/wineasio-ctl apply-irq
+~/.config/wineasio/bin/wineasio-ctl cstates
+~/.config/wineasio/bin/wineasio-ctl set-cstate-limit 20
+~/.config/wineasio/bin/wineasio-ctl apply-cstates
 ~/.config/wineasio/bin/wineasio-ctl status
 ```
 
@@ -89,6 +95,9 @@ usb-audio-irqs
 get-irq-affinity IRQ
 set-irq-affinity IRQ CPUS
 apply-usb-audio-irq CPUS
+cstates
+apply-cstates US
+reset-cstates
 ```
 
 The governor change is system-wide and should be verified by listening on the
@@ -98,7 +107,11 @@ specific machine; it is not a universal "performance is better" rule.
 `usb-audio-irqs` lists the xHCI IRQ(s) of USB audio-class devices as
 `irq <pci> <affinity> <vendor:product>`; `apply-usb-audio-irq CPUS` writes the
 CPU list to each of them. The **缓冲 / 调度** page also has the
-`audio_cpu` spin button; the **CPU / 系统** page has the IRQ affinity entry.
+`audio_cpu` spin button; the **CPU / 系统** page has the IRQ affinity entry and
+the `cstate_max_latency` spin button. `apply-cstates US` disables, on every
+CPU, the cpuidle states whose exit latency is above `US` microseconds;
+`reset-cstates` re-enables all states; `cstates` lists name, latency and
+disable flag.
 
 ## Current limitations
 

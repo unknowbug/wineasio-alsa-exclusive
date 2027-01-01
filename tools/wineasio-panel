@@ -71,6 +71,19 @@ def irq_summary():
     return "\n".join(rows) or out.strip()
 
 
+def cstate_summary():
+    rc, out, err = run([os.path.join(BASE, "wineasio-admin"), "cstates"], timeout=10)
+    if rc != 0 or not out.strip():
+        return "cpuidle 信息不可用"
+    rows = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 4:
+            state = "已禁用" if parts[3].strip() == "1" else "启用"
+            rows.append(f"{parts[0]} {parts[1]} 延迟 {parts[2]} µs {state}")
+    return "; ".join(rows) or out.strip()
+
+
 def status_text():
     s = load_settings()
     rc, sink, _ = run(["pactl", "get-default-sink"], timeout=5)
@@ -84,6 +97,7 @@ def status_text():
     lines.append(f"CPU governor: {governor_summary()}")
     lines.append(f"sched_rt_runtime_us: {read_file('/proc/sys/kernel/sched_rt_runtime_us')}")
     lines.append("USB 音频 xHCI IRQ: " + irq_summary().replace("\n", " | "))
+    lines.append("C-states: " + cstate_summary())
     lines.append("当前设置: " + ", ".join(f"{k}={s[k]}" for k in DEFAULTS))
     return "\n".join(lines)
 
@@ -293,6 +307,16 @@ class Panel:
         self.irq_label = Gtk.Label(label="", xalign=0)
         self.irq_label.set_line_wrap(True)
         grid.attach(self.irq_label, 0, 3, 3, 1)
+        grid.attach(Gtk.Label(label="C-state 最大延迟 (µs, -1=不管理)", xalign=0), 0, 4, 1, 1)
+        self.cstate = Gtk.SpinButton.new_with_range(-1, 1000000, 1)
+        self.cstate.set_value(int(load_settings().get("cstate_max_latency", -1)))
+        grid.attach(self.cstate, 1, 4, 1, 1)
+        apply_cstate = Gtk.Button(label="应用（pkexec）")
+        apply_cstate.connect("clicked", self.apply_cstates)
+        grid.attach(apply_cstate, 2, 4, 1, 1)
+        self.cstate_label = Gtk.Label(label="", xalign=0)
+        self.cstate_label.set_line_wrap(True)
+        grid.attach(self.cstate_label, 0, 5, 3, 1)
         note = Gtk.Label(label="governor 是系统级设置；每次只改一个变量，并按本机实际听感验收。"
                                "RT 限流改动临时生效，重启后由 sysctl 配置决定。", xalign=0)
         note.set_line_wrap(True)
@@ -327,6 +351,21 @@ class Panel:
             info_dialog(self.win, f"USB 音频 IRQ 已绑定到 CPU {value}（运行时生效）。")
             self.refresh()
 
+    def apply_cstates(self, *_):
+        try:
+            save_settings({"cstate_max_latency": int(self.cstate.get_value())})
+        except ValueError as e:
+            info_dialog(self.win, str(e), error=True)
+            return
+        limit = load_settings()["cstate_max_latency"]
+        if limit < 0:
+            info_dialog(self.win, "cstate_max_latency=-1（不管理）；C-state 保持不变。")
+            self.refresh()
+            return
+        if privileged(["apply-cstates", str(limit)], self.win):
+            info_dialog(self.win, f"已禁用延迟大于 {limit} µs 的 C-state（运行时生效）。")
+            self.refresh()
+
     def build_diag(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.set_border_width(14)
@@ -345,6 +384,7 @@ class Panel:
         self.status_label.set_text(status_text())
         self.diag.get_buffer().set_text(diagnostic_text())
         self.irq_label.set_text(irq_summary())
+        self.cstate_label.set_text(cstate_summary())
 
     def run(self):
         self.win.show_all()
