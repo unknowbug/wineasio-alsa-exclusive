@@ -100,12 +100,19 @@ Directly as root: `wineasio-admin apply-usb-audio-irq 0` or
 `wineasio-admin set-irq-affinity 48 0`. The control panel has the same fields
 on its CPU/system page; `wineasio-admin` is called through `pkexec`.
 
-Pick CPUs on different physical cores, e.g.:
+The topology (SMT sibling, shared L3, CPPC rating where the firmware exposes
+it) can be read from:
 
 ```sh
 cat /sys/devices/system/cpu/cpu0/topology/thread_siblings_list
-cat /sys/devices/system/cpu/cpu1/topology/thread_siblings_list
+cat /sys/devices/system/cpu/cpu0/cache/index3/shared_cpu_list
+grep . /sys/devices/system/cpu/cpu*/acpi_cppc/highest_perf
 ```
+
+CPU numbering does not encode physical topology, and which CPU is "better"
+depends on the machine: SMT siblings, CCD/L3 grouping and CPPC scores all
+vary. The reference machine currently uses `irq_cpus=0` and `audio_cpu=1` as
+its starting point; that is not a universal rule.
 
 IRQ affinity is a runtime setting: the kernel resets it on reboot while
 `irq_cpus` stays in `settings.conf`. Re-apply with `wineasio-ctl apply-irq`,
