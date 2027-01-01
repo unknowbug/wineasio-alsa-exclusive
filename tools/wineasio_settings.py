@@ -104,7 +104,7 @@ def validate(key, value):
             raise ValueError(f"audio_cpu must be -1 or 0..{ncpu - 1}")
     if key == "cstate_max_latency":
         if value != -1 and not 0 <= value <= 1000000:
-            raise ValueError("cstate_max_latency must be -1 (unmanaged) or 0..1000000")
+            raise ValueError("cstate_max_latency must be -1 (no limit) or 0..1000000")
     if key == "bt_rate" and value not in (44100, 48000):
         raise ValueError("bt_rate must be 44100 or 48000")
     if key == "bt_idle_ms" and not 0 <= value <= 60000:

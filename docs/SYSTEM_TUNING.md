@@ -149,9 +149,9 @@ wineasio-admin cstates
 # state3	C3	350	0
 ```
 
-`cstate_max_latency` in `settings.conf` (`-1` = unmanaged, the default)
-disables every cpuidle state whose exit latency is above the value on all
-CPUs:
+`cstate_max_latency` in `settings.conf` (`-1` = no limit, all states enabled,
+the default) disables every cpuidle state whose exit latency is above the
+value on all CPUs. Applying `-1` re-enables all states:
 
 ```sh
 wineasio-ctl set-cstate-limit 20   # save and apply now

@@ -117,9 +117,6 @@ def cstates():
 
 def apply_cstates():
     limit = load_settings()["cstate_max_latency"]
-    if limit < 0:
-        print("cstate_max_latency is -1 (unmanaged); nothing applied", file=sys.stderr)
-        return 2
     return privileged(["apply-cstates", str(limit)])
 
 
@@ -178,9 +175,6 @@ def main(argv):
             print(e, file=sys.stderr)
             return 2
         limit = load_settings()["cstate_max_latency"]
-        if limit < 0:
-            print("cstate_max_latency=-1 (unmanaged); C-states left unchanged")
-            return 0
         return privileged(["apply-cstates", str(limit)])
     if cmd == "apply-cstates":
         return apply_cstates()

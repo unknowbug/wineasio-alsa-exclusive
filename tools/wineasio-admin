@@ -157,6 +157,10 @@ list_cstates() {
 
 set_cstates() {
     limit=${1:-}
+    if [ "$limit" = "-1" ]; then
+        reset_cstates
+        return 0
+    fi
     case "$limit" in ''|*[!0-9]*) echo "invalid C-state latency limit: $limit" >&2; exit 2 ;; esac
     [ "$limit" -le 1000000 ] || { echo "C-state latency limit must be 0..1000000 us" >&2; exit 2; }
     changed=
