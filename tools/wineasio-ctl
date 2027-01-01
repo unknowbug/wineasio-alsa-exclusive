@@ -5,7 +5,8 @@ import os
 import subprocess
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+BASE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, BASE)
 from wineasio_settings import DEFAULTS, load_settings, save_settings  # noqa: E402
 
 
@@ -18,11 +19,42 @@ def run(argv):
         return 127, ""
 
 
+def admin_path():
+    return os.path.join(BASE, "wineasio-admin")
+
+
+def irq_table():
+    """Return [(irq, pci, affinity, device)] for USB audio xHCI IRQs."""
+    rc, out = run([admin_path(), "usb-audio-irqs"])
+    rows = []
+    if rc != 0:
+        return rows
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 4:
+            rows.append(tuple(parts[:4]))
+    return rows
+
+
+def privileged(args):
+    """Run wineasio-admin through passwordless sudo, falling back to pkexec."""
+    admin = admin_path()
+    rc, _ = run(["sudo", "-n", "true"])
+    argv = (["sudo", "-n", admin] if rc == 0 else ["pkexec", admin]) + args
+    try:
+        return subprocess.run(argv).returncode
+    except OSError as e:
+        print(f"cannot run {argv[0]}: {e}", file=sys.stderr)
+        return 127
+
+
 def status():
     data = load_settings()
     print("settings:")
     for key in DEFAULTS:
         print(f"  {key}={data[key]}")
+    for irq, pci, aff, name in irq_table():
+        print(f"usb_audio_irq={irq} controller={pci} affinity={aff} device={name}")
     rc, sink = run(["pactl", "get-default-sink"])
     print(f"default_sink={sink if rc == 0 else '?'}")
     rc, gov = run(["sh", "-c", "cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor 2>/dev/null | sort | uniq -c"])
@@ -40,17 +72,37 @@ def status():
 
 
 def apply_bluetooth():
-    script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                          "wineasio-bluetooth-setup.sh")
+    script = os.path.join(BASE, "wineasio-bluetooth-setup.sh")
     env = os.environ.copy()
     env["WINEASIO_BT_RATE"] = str(load_settings()["bt_rate"])
     p = subprocess.run([script, "enable"], env=env)
     return p.returncode
 
 
+def irqs():
+    rows = irq_table()
+    if not rows:
+        print("no USB audio xHCI IRQ found")
+        return 1
+    for irq, pci, aff, name in rows:
+        print(f"{irq}\t{pci}\t{aff}\t{name}")
+    return 0
+
+
+def apply_irq():
+    cpus = load_settings()["irq_cpus"]
+    if not cpus:
+        print("irq_cpus is empty; use 'wineasio-ctl set-irq-affinity LIST' first",
+              file=sys.stderr)
+        return 2
+    return privileged(["apply-usb-audio-irq", cpus])
+
+
 def main(argv):
+    usage = ("usage: wineasio-ctl {list|get KEY|set KEY VALUE|status|apply-bluetooth"
+             "|irqs|set-irq-affinity CPUS|apply-irq}")
     if len(argv) < 2:
-        print("usage: wineasio-ctl {list|get KEY|set KEY VALUE|status|apply-bluetooth}", file=sys.stderr)
+        print(usage, file=sys.stderr)
         return 2
     cmd = argv[1]
     if cmd == "list":
@@ -77,7 +129,22 @@ def main(argv):
         return 0
     if cmd == "apply-bluetooth":
         return apply_bluetooth()
-    print("usage: wineasio-ctl {list|get KEY|set KEY VALUE|status|apply-bluetooth}", file=sys.stderr)
+    if cmd == "irqs":
+        return irqs()
+    if cmd == "set-irq-affinity" and len(argv) == 3:
+        try:
+            save_settings({"irq_cpus": argv[2]})
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
+        cpus = load_settings()["irq_cpus"]
+        if not cpus:
+            print("irq_cpus cleared; IRQ affinity left unchanged")
+            return 0
+        return privileged(["apply-usb-audio-irq", cpus])
+    if cmd == "apply-irq":
+        return apply_irq()
+    print(usage, file=sys.stderr)
     return 2
 
 

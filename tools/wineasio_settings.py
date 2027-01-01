@@ -7,11 +7,14 @@ DEFAULTS = {
     "period_frames": 256,
     "periods": 4,
     "rt_priority": 80,
+    "audio_cpu": -1,
+    "irq_cpus": "",
     "bt_rate": 44100,
     "bt_idle_ms": 2000,
 }
 
-ORDER = ("period_frames", "periods", "rt_priority", "bt_rate", "bt_idle_ms")
+ORDER = ("period_frames", "periods", "rt_priority", "audio_cpu", "irq_cpus",
+         "bt_rate", "bt_idle_ms")
 
 
 def config_dir():
@@ -21,6 +24,37 @@ def config_dir():
 
 def settings_path():
     return os.path.join(config_dir(), "settings.conf")
+
+
+def normalize_cpu_list(value):
+    """Normalize a CPU list such as '0,4' or '1-3' against the local CPU count."""
+    text = str(value).strip()
+    if not text:
+        return ""
+    ncpu = os.cpu_count() or 1
+    cpus = set()
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            raise ValueError("irq_cpus contains an empty element")
+        if "-" in part:
+            a, _, b = part.partition("-")
+            if not a.isdigit() or not b.isdigit():
+                raise ValueError("irq_cpus must look like 0,4 or 2-5")
+            lo, hi = int(a), int(b)
+            if lo > hi:
+                raise ValueError("irq_cpus range is reversed")
+            if hi >= ncpu:
+                raise ValueError(f"irq_cpus CPUs must be 0..{ncpu - 1}")
+            cpus.update(range(lo, hi + 1))
+        else:
+            if not part.isdigit():
+                raise ValueError("irq_cpus must look like 0,4 or 2-5")
+            n = int(part)
+            if n >= ncpu:
+                raise ValueError(f"irq_cpus CPUs must be 0..{ncpu - 1}")
+            cpus.add(n)
+    return ",".join(str(c) for c in sorted(cpus))
 
 
 def load_settings():
@@ -33,17 +67,26 @@ def load_settings():
                     continue
                 key, value = line.split("=", 1)
                 key = key.strip()
-                if key in data:
-                    try:
-                        data[key] = int(value.strip())
-                    except ValueError:
-                        pass
+                if key not in data:
+                    continue
+                value = value.strip()
+                if key == "irq_cpus":
+                    data[key] = value
+                    continue
+                try:
+                    data[key] = int(value)
+                except ValueError:
+                    pass
     except OSError:
         pass
     return data
 
 
 def validate(key, value):
+    if key not in DEFAULTS:
+        raise ValueError(f"unknown setting: {key}")
+    if key == "irq_cpus":
+        return normalize_cpu_list(value)
     try:
         value = int(value)
     except (TypeError, ValueError):
@@ -54,12 +97,14 @@ def validate(key, value):
         raise ValueError("periods must be 1..16")
     if key == "rt_priority" and not 0 <= value <= 99:
         raise ValueError("rt_priority must be 0..99")
+    if key == "audio_cpu":
+        ncpu = os.cpu_count() or 1
+        if value != -1 and not 0 <= value < ncpu:
+            raise ValueError(f"audio_cpu must be -1 or 0..{ncpu - 1}")
     if key == "bt_rate" and value not in (44100, 48000):
         raise ValueError("bt_rate must be 44100 or 48000")
     if key == "bt_idle_ms" and not 0 <= value <= 60000:
         raise ValueError("bt_idle_ms must be 0..60000")
-    if key not in DEFAULTS:
-        raise ValueError(f"unknown setting: {key}")
     return value
 
 

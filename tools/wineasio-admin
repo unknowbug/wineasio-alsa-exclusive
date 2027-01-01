@@ -3,10 +3,14 @@
 # Run through pkexec (or directly as root), never from the Wine process.
 set -eu
 
-if [ "$(id -u)" -ne 0 ]; then
-    echo "wineasio-admin must be run as root (normally via pkexec)" >&2
-    exit 1
-fi
+cmd=${1:-}
+
+require_root() {
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "wineasio-admin $cmd must be run as root (normally via pkexec)" >&2
+        exit 1
+    fi
+}
 
 available_governors() {
     cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors 2>/dev/null
@@ -40,21 +44,124 @@ set_rt_throttle() {
     cat /proc/sys/kernel/sched_rt_runtime_us
 }
 
-case "${1:-}" in
+valid_cpu_list() {
+    list=${1:-}
+    [ -n "$list" ] || return 1
+    ncpu=$(nproc 2>/dev/null || echo 1)
+    old=$IFS
+    IFS=,
+    for part in $list; do
+        case "$part" in
+            *-*)
+                a=${part%%-*}
+                b=${part#*-}
+                case "$a" in ''|*[!0-9]*) IFS=$old; return 1 ;; esac
+                case "$b" in ''|*[!0-9]*) IFS=$old; return 1 ;; esac
+                if [ "$a" -gt "$b" ] || [ "$b" -ge "$ncpu" ]; then
+                    IFS=$old; return 1
+                fi
+                ;;
+            *)
+                case "$part" in *[!0-9]*) IFS=$old; return 1 ;; esac
+                if [ "$part" -ge "$ncpu" ]; then
+                    IFS=$old; return 1
+                fi
+                ;;
+        esac
+    done
+    IFS=$old
+    return 0
+}
+
+# Print one tab-separated line per xHCI IRQ that serves a USB audio-class
+# device: "<irq> <pci-address> <affinity-list> <vendor:product>".
+usb_audio_irqs() {
+    for dev in /sys/bus/usb/devices/*; do
+        [ -r "$dev/idVendor" ] || continue
+        audio=
+        for f in "$dev"/*/bInterfaceClass; do
+            [ -r "$f" ] || continue
+            if [ "$(cat "$f" 2>/dev/null)" = "01" ]; then
+                audio=1
+                break
+            fi
+        done
+        [ -n "$audio" ] || continue
+        real=$(readlink -f "$dev")
+        pci=$(printf '%s\n' "$real" | tr '/' '\n' | grep -E '^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$' | tail -1 || true)
+        [ -n "$pci" ] || continue
+        name="$(cat "$dev/idVendor" 2>/dev/null):$(cat "$dev/idProduct" 2>/dev/null)"
+        for msi in /sys/bus/pci/devices/$pci/msi_irqs/*; do
+            [ -e "$msi" ] || continue
+            irq=${msi##*/}
+            [ -d "/proc/irq/$irq" ] || continue
+            aff=$(cat "/proc/irq/$irq/smp_affinity_list" 2>/dev/null || echo '?')
+            printf '%s\t%s\t%s\t%s\n' "$irq" "$pci" "$aff" "$name"
+        done
+    done | sort -u
+}
+
+set_irq_affinity() {
+    irq=${1:-}
+    list=${2:-}
+    case "$irq" in ''|*[!0-9]*) echo "invalid irq: $irq" >&2; exit 2 ;; esac
+    [ -d "/proc/irq/$irq" ] || { echo "no such irq: $irq" >&2; exit 1; }
+    valid_cpu_list "$list" || {
+        echo "invalid CPU list for this machine: '$list' (CPUs 0..$(( $(nproc) - 1 )))" >&2
+        exit 2
+    }
+    printf '%s\n' "$list" > "/proc/irq/$irq/smp_affinity_list"
+    echo "irq $irq affinity $(cat "/proc/irq/$irq/smp_affinity_list")"
+}
+
+apply_usb_audio_irq() {
+    list=${1:-}
+    valid_cpu_list "$list" || {
+        echo "invalid CPU list for this machine: '$list' (CPUs 0..$(( $(nproc) - 1 )))" >&2
+        exit 2
+    }
+    irqs=$(usb_audio_irqs | cut -f1 | sort -u)
+    [ -n "$irqs" ] || { echo "no USB audio xHCI IRQ found" >&2; exit 1; }
+    for irq in $irqs; do
+        printf '%s\n' "$list" > "/proc/irq/$irq/smp_affinity_list"
+        echo "irq $irq affinity $(cat "/proc/irq/$irq/smp_affinity_list")"
+    done
+}
+
+case "$cmd" in
     governors)
         available_governors
-        ;;
-    set-governor)
-        set_governor "${2:-}"
         ;;
     get-rt-throttle)
         cat /proc/sys/kernel/sched_rt_runtime_us
         ;;
+    usb-audio-irqs)
+        usb_audio_irqs
+        ;;
+    get-irq-affinity)
+        irq=${2:-}
+        case "$irq" in ''|*[!0-9]*) echo "invalid irq: $irq" >&2; exit 2 ;; esac
+        [ -d "/proc/irq/$irq" ] || { echo "no such irq: $irq" >&2; exit 1; }
+        cat "/proc/irq/$irq/smp_affinity_list"
+        ;;
+    set-governor)
+        require_root
+        set_governor "${2:-}"
+        ;;
     set-rt-throttle)
+        require_root
         set_rt_throttle "${2:-}"
         ;;
+    set-irq-affinity)
+        require_root
+        set_irq_affinity "${2:-}" "${3:-}"
+        ;;
+    apply-usb-audio-irq)
+        require_root
+        apply_usb_audio_irq "${2:-}"
+        ;;
     *)
-        echo "usage: wineasio-admin {governors|set-governor GOV|get-rt-throttle|set-rt-throttle US}" >&2
+        echo "usage: wineasio-admin {governors|set-governor GOV|get-rt-throttle|set-rt-throttle US|usb-audio-irqs|get-irq-affinity IRQ|set-irq-affinity IRQ CPUS|apply-usb-audio-irq CPUS}" >&2
         exit 2
         ;;
 esac

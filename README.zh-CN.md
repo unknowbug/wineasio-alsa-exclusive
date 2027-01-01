@@ -92,12 +92,14 @@ sink，再用枚举脚本生成的 `pipewire-sink-map.conf` 映射到 ALSA 设�
 
 - 有线/蓝牙首选 period 帧数、period 数；
 - 音频线程 RT 优先级（0 为关闭）；
+- 音频线程绑核（`audio_cpu`，-1 为不限）；
 - 蓝牙固定采样率；
 - 蓝牙 Stop 后的交接 grace。
 
-CPU / 系统页显示当前 governor 和 `sched_rt_runtime_us`，通过 `pkexec` 调用窄权限
-的 `wineasio-admin` helper 应用修改。详见
-[docs/CONTROL_PANEL.md](docs/CONTROL_PANEL.md)。
+CPU / 系统页显示当前 governor、`sched_rt_runtime_us` 和 USB 音频 xHCI IRQ 的
+亲和性，通过 `pkexec` 调用窄权限的 `wineasio-admin` helper 应用修改。详见
+[docs/CONTROL_PANEL.md](docs/CONTROL_PANEL.md) 和
+[docs/SYSTEM_TUNING.md](docs/SYSTEM_TUNING.md)。
 
 从旧版本升级时（旧的硬编码 `WineASIO XMOS` / `WineASIO Behringer` 键），
 在 ASIO 宿主里重新选择一次设备。新插拔设备需要重新运行

@@ -16,6 +16,12 @@ no mixing, no volume processing, no dither; unsupported rates return
 - Format negotiation: `S32_LE`, `S24_3LE`, `S24_LE`, `S16_LE`.
 - ALSA audio thread `SCHED_FIFO 80`, mlock/prefault, `sw_params`, xrun count.
 - RT throttle 950000; CPU governor documented as a per-machine listening test.
+- Runtime settings (`settings.conf` / control panel): `period_frames`,
+  `periods`, `rt_priority`, `audio_cpu`, Bluetooth rate and grace.
+- Optional ALSA audio-thread CPU affinity (`audio_cpu`, `sched_setaffinity`).
+- USB audio xHCI IRQ discovery and affinity (`wineasio-admin` / `wineasio-ctl`
+  / control panel): `irq_cpus`, `apply-usb-audio-irq`; validated on the
+  reference machine (IRQ count moved to the pinned CPU).
 - 32-bit PE build compiles; runtime validation still pending.
 
 ## Pending — system scheduling and power
@@ -24,15 +30,13 @@ no mixing, no volume processing, no dither; unsupported rates return
   / PM QoS).
 - Test global USB autosuspend / per-device delay; current devices already
   `power/control=on`.
-- Test xHCI IRQ affinity and separating it from the audio thread.
 - If `threadirqs` is used, set the xHCI IRQ thread priority above `SCHED_FIFO 80`.
-- Consider optional CPU affinity for the ALSA thread and callback thread.
+- Consider optional CPU affinity for the PE callback thread.
+- Persist IRQ affinity across reboot (systemd oneshot or udev trigger).
 - Keep RT 80 unchanged during governor/C-state A/B.
 
 ## Pending — driver code
 
-- Make RT enable/priority configurable for A/B (currently fixed 80).
-- Make preferred period/periods configurable (currently 256/4 with fallback).
 - 64-byte-align the internal `alsa_buf` allocation.
 - Expose xrun/error state outside the Stop log line.
 - Evaluate an ALSA mmap/zero-copy path (larger change; measure first).

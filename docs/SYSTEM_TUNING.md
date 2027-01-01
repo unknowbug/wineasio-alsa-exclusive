@@ -70,6 +70,65 @@ Avoid `threadirqs` unless the USB IRQ thread is given a priority above the
 `SCHED_FIFO 80` audio thread; otherwise the audio thread can starve the USB
 interrupt thread. With hard IRQs the interrupt handler preempts user RT work.
 
+## USB audio IRQ affinity and audio-thread CPU
+
+The driver can pin its ALSA audio thread to one CPU with the `audio_cpu`
+setting (`-1` = no affinity). `wineasio-admin` can pin the xHCI IRQ that
+serves the USB audio device(s) to a CPU list. Keeping both on different
+physical cores means USB interrupt/softirq work never lands on the CPU
+running the RT audio thread.
+
+Discover the IRQs serving USB audio-class devices (vendor:product printed per
+device):
+
+```sh
+wineasio-admin usb-audio-irqs
+# 48  0000:06:00.3  0-23  20b1:0002
+# 48  0000:06:00.3  0-23  08bb:2902
+```
+
+Apply and remember (CPU list is validated against the local CPU count):
+
+```sh
+wineasio-ctl set-irq-affinity 0   # saves irq_cpus=0 and applies now
+wineasio-ctl set audio_cpu 1      # driver pins the audio thread on next Start
+wineasio-ctl irqs                 # show IRQ -> affinity
+wineasio-ctl apply-irq            # re-apply saved irq_cpus (e.g. after boot)
+```
+
+Directly as root: `wineasio-admin apply-usb-audio-irq 0` or
+`wineasio-admin set-irq-affinity 48 0`. The control panel has the same fields
+on its CPU/system page; `wineasio-admin` is called through `pkexec`.
+
+Pick CPUs on different physical cores, e.g.:
+
+```sh
+cat /sys/devices/system/cpu/cpu0/topology/thread_siblings_list
+cat /sys/devices/system/cpu/cpu1/topology/thread_siblings_list
+```
+
+IRQ affinity is a runtime setting: the kernel resets it on reboot while
+`irq_cpus` stays in `settings.conf`. Re-apply with `wineasio-ctl apply-irq`,
+or add a boot-time helper such as:
+
+```text
+# /etc/systemd/system/wineasio-irq.service
+[Unit]
+Description=Pin WineASIO USB audio xHCI IRQ
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/home/USER/.config/wineasio/bin/wineasio-admin apply-usb-audio-irq 0
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Run it after the device is connected (at boot or after hotplug). Verify with
+`grep xhci /proc/interrupts` (only the pinned CPU's column should increase)
+and `cat /proc/irq/<N>/smp_affinity_list`.
+
 CPU governor, C-state, and CPU-affinity changes are measurable trade-offs: change one item at a time and keep the previous values for rollback. Results can vary with CPU model, firmware/boost behavior, motherboard/power delivery, USB controller, and possibly CPU clock generation or oscillator behavior.
 
 ## Verification

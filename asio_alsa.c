@@ -10,6 +10,9 @@
  * hardware format (S32_LE, S24_3LE, S24_LE or S16_LE) selected from the
  * device's supported formats.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1
+#endif
 #ifndef WINE_UNIX_LIB
 #define WINE_UNIX_LIB
 #endif
@@ -67,6 +70,7 @@ typedef struct {
     BOOL bt_acquired;
     int bt_rate;
     int rt_priority;
+    int audio_cpu;
     BOOL rate_rejected;
     char bt_mac[32];
     int sample_rate;
@@ -677,6 +681,14 @@ static void *alsa_thread_proc(void *arg)
         sp.sched_priority = stream->rt_priority;
         pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
     }
+    if (stream->audio_cpu >= 0) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        CPU_SET(stream->audio_cpu, &set);
+        if (sched_setaffinity(0, sizeof(set), &set) < 0)
+            fprintf(stderr, "[WineASIO-ALSA] sched_setaffinity(cpu %d) failed: %s\n",
+                    stream->audio_cpu, strerror(errno));
+    }
 
     while (!__atomic_load_n(&stream->thread_stop, __ATOMIC_ACQUIRE)) {
         UINT32 seq;
@@ -1026,6 +1038,12 @@ static NTSTATUS asio_init(void *args)
     stream->rt_priority = settings_get_int("rt_priority", 80);
     if (stream->rt_priority < 0 || stream->rt_priority > 99)
         stream->rt_priority = 80;
+    stream->audio_cpu = settings_get_int("audio_cpu", -1);
+    {
+        long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+        if (stream->audio_cpu < -1 || (ncpu > 0 && stream->audio_cpu >= ncpu))
+            stream->audio_cpu = -1;
+    }
     stream->state = Loaded;
 
     if (params->config.sink[0])
