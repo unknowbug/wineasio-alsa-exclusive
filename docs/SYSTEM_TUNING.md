@@ -100,6 +100,15 @@ Directly as root: `wineasio-admin apply-usb-audio-irq 0` or
 `wineasio-admin set-irq-affinity 48 0`. The control panel has the same fields
 on its CPU/system page; `wineasio-admin` is called through `pkexec`.
 
+The driver applies the configured settings automatically when an ASIO stream
+starts: it spawns `wineasio-ctl apply-tuning` detached (no wait, stdio to
+/dev/null), so playback start stays fast. The helper reads `irq_cpus` and
+`cstate_max_latency` from `settings.conf` and only uses `sudo -n`; an empty
+`irq_cpus` or a negative `cstate_max_latency` is skipped. Results are appended
+to `~/.config/wineasio/tuning.log`. A manual run is `wineasio-ctl
+apply-tuning` (for example when starting Foobar through a wrapper script).
+Nothing is installed as a boot unit.
+
 The topology (SMT sibling, shared L3, CPPC rating where the firmware exposes
 it) can be read from:
 
@@ -115,8 +124,9 @@ vary. The reference machine's starting point is `irq_cpus=0` with
 `audio_cpu` on a different physical core; that is not a universal rule.
 
 IRQ affinity is a runtime setting: the kernel resets it on reboot while
-`irq_cpus` stays in `settings.conf`. Re-apply with `wineasio-ctl apply-irq`,
-or add a boot-time helper such as:
+`irq_cpus` stays in `settings.conf`. It is applied automatically at the next
+ASIO Start; `wineasio-ctl apply-irq` does it manually. A boot-time helper is
+optional and not installed by default, for example:
 
 ```text
 # /etc/systemd/system/wineasio-irq.service
@@ -162,7 +172,8 @@ wineasio-admin reset-cstates       # re-enable all states
 The reference machine's starting point is `cstate_max_latency=20`: C1 (1 µs)
 and C2 (18 µs) stay enabled, C3 (350 µs) is disabled. This is a runtime
 setting; the kernel resets it on reboot and the value stays in
-`settings.conf`. `/dev/cpu_dma_latency` (PM QoS) is an alternative mechanism:
+`settings.conf`; it is applied again at the next ASIO Start (or manually with
+`wineasio-ctl apply-cstates`). `/dev/cpu_dma_latency` (PM QoS) is an alternative mechanism:
 a process opens it, writes a latency in microseconds, and keeps the fd open.
 
 CPU governor, C-state, and CPU-affinity changes are measurable trade-offs: change one item at a time and keep the previous values for rollback. Results can vary with CPU model, firmware/boost behavior, motherboard/power delivery, USB controller, and possibly CPU clock generation or oscillator behavior.

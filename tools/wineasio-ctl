@@ -4,10 +4,11 @@
 import os
 import subprocess
 import sys
+import time
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
-from wineasio_settings import DEFAULTS, load_settings, save_settings  # noqa: E402
+from wineasio_settings import DEFAULTS, config_dir, load_settings, save_settings  # noqa: E402
 
 
 def run(argv):
@@ -120,9 +121,51 @@ def apply_cstates():
     return privileged(["apply-cstates", str(limit)])
 
 
+def log_tuning(line):
+    try:
+        with open(os.path.join(config_dir(), "tuning.log"), "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}\n")
+    except OSError:
+        pass
+
+
+def apply_tuning():
+    """Apply the configured IRQ affinity and C-state limit.
+
+    Called by the WineASIO driver at ASIO Start (and usable manually). Only
+    sudo -n is attempted so a playback start never blocks on an authentication
+    dialog; failures are logged to tuning.log.
+    """
+    data = load_settings()
+    steps = []
+    if data["irq_cpus"]:
+        steps.append(("irq", ["apply-usb-audio-irq", data["irq_cpus"]]))
+    if data["cstate_max_latency"] >= 0:
+        steps.append(("cstates", ["apply-cstates", str(data["cstate_max_latency"])]))
+    if not steps:
+        print("no tuning configured (irq_cpus empty, cstate_max_latency < 0)")
+        return 0
+    admin = admin_path()
+    rc_total = 0
+    for name, args in steps:
+        try:
+            p = subprocess.run(["sudo", "-n", admin] + args, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, timeout=20)
+            rc, out = p.returncode, (p.stdout or "").strip()
+        except (OSError, subprocess.TimeoutExpired) as e:
+            rc, out = 127, str(e)
+        flat = out.replace("\n", " | ")
+        log_tuning(f"{name} rc={rc} {flat}")
+        print(f"{name}: rc={rc} {flat}")
+        if rc != 0:
+            rc_total = 1
+    return rc_total
+
+
 def main(argv):
     usage = ("usage: wineasio-ctl {list|get KEY|set KEY VALUE|status|apply-bluetooth"
-             "|irqs|set-irq-affinity CPUS|apply-irq|cstates|set-cstate-limit US|apply-cstates}")
+             "|irqs|set-irq-affinity CPUS|apply-irq|cstates|set-cstate-limit US|apply-cstates"
+             "|apply-tuning}")
     if len(argv) < 2:
         print(usage, file=sys.stderr)
         return 2
@@ -178,6 +221,8 @@ def main(argv):
         return privileged(["apply-cstates", str(limit)])
     if cmd == "apply-cstates":
         return apply_cstates()
+    if cmd == "apply-tuning":
+        return apply_tuning()
     print(usage, file=sys.stderr)
     return 2
 

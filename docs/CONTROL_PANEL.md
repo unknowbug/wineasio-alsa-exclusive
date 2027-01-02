@@ -9,7 +9,8 @@ privileges out of the ASIO host process.
 
 - `tools/wineasio_settings.py` — shared settings loader/writer.
 - `tools/wineasio-ctl` — CLI: `list`, `get`, `set`, `status`,
-  `apply-bluetooth`, `irqs`, `set-irq-affinity`, `apply-irq`.
+  `apply-bluetooth`, `irqs`, `set-irq-affinity`, `apply-irq`, `cstates`,
+  `set-cstate-limit`, `apply-cstates`, `apply-tuning`.
 - `tools/wineasio-panel` — GTK3 control panel.
 - `tools/wineasio-admin` — narrow root helper for governor,
   `sched_rt_runtime_us` and USB-audio xHCI IRQ affinity; called through
@@ -59,6 +60,11 @@ DSP resampler.
   `apply-irq`), C-state limit (`set-cstate-limit` / `apply-cstates`): immediate
   system changes. IRQ affinity and C-state limits are runtime only; the kernel
   resets them on reboot, the values stay in `settings.conf`.
+- IRQ affinity and C-state limit are also re-applied automatically when an
+  ASIO stream starts: the driver spawns `wineasio-ctl apply-tuning` detached.
+  It reads `irq_cpus` and `cstate_max_latency`, uses only `sudo -n` (never a
+  prompt), skips empty/negative values, and appends results to
+  `~/.config/wineasio/tuning.log`. No boot unit is installed.
 - Bluetooth rate changes also require `wineasio-bluetooth-setup.sh enable`
   (the panel's **Apply Bluetooth rate** button does this; it reloads the
   BlueALSA drop-in and restarts WirePlumber/BlueALSA as needed).
@@ -77,6 +83,7 @@ DSP resampler.
 ~/.config/wineasio/bin/wineasio-ctl cstates
 ~/.config/wineasio/bin/wineasio-ctl set-cstate-limit 20
 ~/.config/wineasio/bin/wineasio-ctl apply-cstates
+~/.config/wineasio/bin/wineasio-ctl apply-tuning
 ~/.config/wineasio/bin/wineasio-ctl status
 ```
 

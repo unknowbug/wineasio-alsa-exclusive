@@ -26,6 +26,9 @@ no mixing, no volume processing, no dither; unsupported rates return
   `reset-cstates`): per-CPU cpuidle state disable by exit latency; validated
   on the reference machine (`cstate_max_latency=20` disables C3 at 350 µs,
   keeps C1/C2).
+- Automatic apply of `irq_cpus` and `cstate_max_latency` when an ASIO stream
+  starts (driver spawns `wineasio-ctl apply-tuning`, detached, `sudo -n`
+  only); tuned settings are applied per playback session, no boot unit.
 - 32-bit PE build compiles; runtime validation still pending.
 
 ## Pending — system scheduling and power
@@ -35,7 +38,7 @@ no mixing, no volume processing, no dither; unsupported rates return
   `power/control=on`.
 - If `threadirqs` is used, set the xHCI IRQ thread priority above `SCHED_FIFO 80`.
 - Consider optional CPU affinity for the PE callback thread.
-- Persist IRQ affinity across reboot (systemd oneshot or udev trigger).
+- Optional boot-time persistence is documented but not installed by default.
 - Keep RT 80 unchanged during governor/C-state A/B.
 
 ## Pending — driver code

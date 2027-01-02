@@ -227,6 +227,68 @@ static int btctl_run(const char *arg1, const char *arg2, const char *arg3)
     return 0;
 }
 
+static const char *ctl_path(void)
+{
+    static char path[PATH_MAX];
+    const char *env = getenv("WINEASIO_CTL");
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    const char *fixed[] = {
+        "/usr/local/lib/wineasio/wineasio-ctl",
+        "/usr/lib/wineasio/wineasio-ctl",
+    };
+    size_t i;
+
+    if (env && env[0] && access(env, X_OK) == 0)
+        return env;
+    if (xdg && xdg[0])
+        snprintf(path, sizeof(path), "%s/wineasio/bin/wineasio-ctl", xdg);
+    else if (home && home[0])
+        snprintf(path, sizeof(path), "%s/.config/wineasio/bin/wineasio-ctl", home);
+    else
+        path[0] = '\0';
+    if (path[0] && access(path, X_OK) == 0)
+        return path;
+    for (i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
+        if (access(fixed[i], X_OK) == 0)
+            return fixed[i];
+    }
+    return "wineasio-ctl";
+}
+
+/* Apply the configured IRQ affinity and C-state limit when an ASIO stream
+ * starts.  Detached child with stdio to /dev/null so Start stays fast; the
+ * helper only uses sudo -n, failures are recorded in tuning.log. */
+static void ctl_apply_tuning_async(void)
+{
+    const char *path = ctl_path();
+    pid_t pid = fork();
+    int fd;
+
+    if (pid < 0)
+        return;
+    if (pid == 0) {
+        pid_t grandchild = fork();
+        if (grandchild != 0)
+            _exit(0);
+        setsid();
+        fd = open("/dev/null", O_RDWR);
+        if (fd >= 0) {
+            dup2(fd, STDIN_FILENO);
+            dup2(fd, STDOUT_FILENO);
+            dup2(fd, STDERR_FILENO);
+            if (fd > STDERR_FILENO)
+                close(fd);
+        }
+        if (strchr(path, '/'))
+            execl(path, path, "apply-tuning", (char *)NULL);
+        else
+            execlp(path, path, "apply-tuning", (char *)NULL);
+        _exit(127);
+    }
+    waitpid(pid, NULL, 0);
+}
+
 static int settings_get_int(const char *key, int default_value)
 {
     const char *xdg = getenv("XDG_CONFIG_HOME");
@@ -1209,6 +1271,7 @@ static NTSTATUS asio_start(void *args)
     }
     stream->audio_thread = thread;
     stream->thread_started = TRUE;
+    ctl_apply_tuning_async();
     params->result = ASE_OK;
     return STATUS_SUCCESS;
 }

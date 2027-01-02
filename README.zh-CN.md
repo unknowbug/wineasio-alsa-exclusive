@@ -100,7 +100,8 @@ sink，再用枚举脚本生成的 `pipewire-sink-map.conf` 映射到 ALSA 设�
 
 CPU / 系统页显示当前 governor、`sched_rt_runtime_us`、USB 音频 xHCI IRQ 的
 亲和性和 cpuidle 状态，通过 `pkexec` 调用窄权限的 `wineasio-admin` helper
-应用修改。详见
+应用修改。已配置的 IRQ 亲和性与 C-state 上限还会在每次 ASIO 流启动时自动
+应用（不安装开机自启单元）。详见
 [docs/CONTROL_PANEL.md](docs/CONTROL_PANEL.md) 和
 [docs/SYSTEM_TUNING.md](docs/SYSTEM_TUNING.md)。
 
