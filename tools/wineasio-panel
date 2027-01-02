@@ -412,8 +412,17 @@ class Panel:
             self.refresh()
 
     def relaunch_as_root(self, *_):
+        # pkexec clears DISPLAY / XAUTHORITY by default (the GUI annotation is
+        # usually not set), so pass them explicitly through /usr/bin/env.
+        env_args = []
+        for var in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR",
+                    "DBUS_SESSION_BUS_ADDRESS"):
+            val = os.environ.get(var)
+            if val:
+                env_args.append(f"{var}={val}")
         try:
-            subprocess.Popen(["pkexec", os.path.abspath(sys.argv[0])])
+            subprocess.Popen(["pkexec", "/usr/bin/env"] + env_args +
+                             [os.path.abspath(sys.argv[0])])
         except OSError as e:
             info_dialog(self.win, f"无法通过 pkexec 启动：{e}", error=True)
 

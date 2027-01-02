@@ -24,9 +24,24 @@ ORDER = ("period_frames", "periods", "rt_priority", "audio_cpu", "irq_cpus",
          "buffer_align", "use_mmap", "bt_rate", "bt_idle_ms")
 
 
+def _invoking_home():
+    """Home of the desktop user when the tool runs as root via pkexec/sudo."""
+    if os.geteuid() == 0:
+        uid = os.environ.get("PKEXEC_UID") or os.environ.get("SUDO_UID")
+        if uid and uid.isdigit():
+            try:
+                import pwd
+                return pwd.getpwuid(int(uid)).pw_dir
+            except (KeyError, ValueError):
+                pass
+    return os.path.expanduser("~")
+
+
 def config_dir():
-    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
-                        "wineasio")
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg and os.geteuid() != 0:
+        return os.path.join(xdg, "wineasio")
+    return os.path.join(_invoking_home(), ".config", "wineasio")
 
 
 def settings_path():
