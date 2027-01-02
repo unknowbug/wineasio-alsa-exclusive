@@ -173,6 +173,8 @@ static const char *btctl_path(void)
     const char *fixed[] = {
         "/usr/local/lib/wineasio/wineasio-btctl",
         "/usr/lib/wineasio/wineasio-btctl",
+        "/usr/local/lib/wineasio/scripts/wineasio-btctl",
+        "/usr/lib/wineasio/scripts/wineasio-btctl",
     };
     size_t i;
 
@@ -240,6 +242,8 @@ static const char *ctl_path(void)
     const char *fixed[] = {
         "/usr/local/lib/wineasio/wineasio-ctl",
         "/usr/lib/wineasio/wineasio-ctl",
+        "/usr/local/lib/wineasio/tools/wineasio-ctl",
+        "/usr/lib/wineasio/tools/wineasio-ctl",
     };
     size_t i;
 
@@ -1899,6 +1903,8 @@ static const char *panel_path(void)
     const char *fixed[] = {
         "/usr/local/lib/wineasio/wineasio-panel",
         "/usr/lib/wineasio/wineasio-panel",
+        "/usr/local/lib/wineasio/tools/wineasio-panel",
+        "/usr/lib/wineasio/tools/wineasio-panel",
     };
     size_t i;
 
