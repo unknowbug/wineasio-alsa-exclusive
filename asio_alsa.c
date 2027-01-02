@@ -71,6 +71,8 @@ typedef struct {
     int bt_rate;
     int rt_priority;
     int audio_cpu;
+    int callback_cpu;
+    BOOL callback_affinity_set;
     int buffer_align;
     BOOL use_mmap;
     BOOL rate_rejected;
@@ -324,6 +326,39 @@ static int settings_get_int(const char *key, int default_value)
     }
     fclose(f);
     return value;
+}
+
+/* Last stream statistics for wineasio-ctl / the control panel.  Written at
+ * Stop so users can see xrun counts without reading Foobar's stderr. */
+static void write_stream_status(AsioStream *stream, UINT32 xruns)
+{
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    char path[PATH_MAX];
+    FILE *f;
+
+    if (xdg && xdg[0])
+        snprintf(path, sizeof(path), "%s/wineasio/stream-status.conf", xdg);
+    else if (home && home[0])
+        snprintf(path, sizeof(path), "%s/.config/wineasio/stream-status.conf", home);
+    else
+        return;
+    f = fopen(path, "w");
+    if (!f)
+        return;
+    fprintf(f, "rate=%d\n"
+               "format=%s\n"
+               "period_size=%d\n"
+               "periods=%d\n"
+               "buffer_size=%d\n"
+               "xruns=%u\n"
+               "mode=%s\n"
+               "device=%s\n",
+            stream->sample_rate,
+            snd_pcm_format_name(stream->pcm_format),
+            stream->period_size, stream->periods, stream->buffer_size,
+            xruns, stream->use_mmap ? "mmap" : "rw", stream->device);
+    fclose(f);
 }
 
 static int bt_fixed_rate(void)
@@ -1264,6 +1299,12 @@ static NTSTATUS asio_init(void *args)
         if (stream->audio_cpu < -1 || (ncpu > 0 && stream->audio_cpu >= ncpu))
             stream->audio_cpu = -1;
     }
+    stream->callback_cpu = settings_get_int("callback_cpu", -1);
+    {
+        long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+        if (stream->callback_cpu < -1 || (ncpu > 0 && stream->callback_cpu >= ncpu))
+            stream->callback_cpu = -1;
+    }
     stream->buffer_align = settings_get_int("buffer_align", 0);
     if (stream->buffer_align != 64)
         stream->buffer_align = 0;
@@ -1489,6 +1530,7 @@ static NTSTATUS asio_stop(void *args)
     }
     {
         UINT32 xruns = __atomic_exchange_n(&stream->xrun_count, 0, __ATOMIC_RELAXED);
+        write_stream_status(stream, xruns);
         if (xruns)
             fprintf(stderr, "[WineASIO-ALSA] xruns: %u\n", xruns);
     }
@@ -1750,6 +1792,13 @@ static NTSTATUS asio_wait_callback(void *args)
     INT64 cycle;
 
     if (!stream) { params->result = ASE_InvalidParameter; return STATUS_SUCCESS; }
+    if (stream->callback_cpu >= 0 && !stream->callback_affinity_set) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        CPU_SET(stream->callback_cpu, &set);
+        sched_setaffinity(0, sizeof(set), &set);
+        stream->callback_affinity_set = TRUE;
+    }
     __atomic_store_n(&stream->host_attached, TRUE, __ATOMIC_RELEASE);
     {
         struct pollfd pfd = { .fd = stream->event_fd, .events = POLLIN };

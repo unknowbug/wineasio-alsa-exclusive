@@ -50,11 +50,41 @@ def privileged(args):
         return 127
 
 
+def read_stream_status():
+    try:
+        with open(os.path.join(config_dir(), "stream-status.conf"), encoding="utf-8") as f:
+            data = {}
+            for line in f:
+                line = line.strip()
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    data[k.strip()] = v.strip()
+            return data
+    except OSError:
+        return {}
+
+
+def stream_status():
+    data = read_stream_status()
+    if not data:
+        print("no stream status yet")
+        return 1
+    for key in ("rate", "format", "period_size", "periods", "buffer_size", "xruns",
+                "mode", "device"):
+        if key in data:
+            print(f"{key}={data[key]}")
+    return 0
+
+
 def status():
     data = load_settings()
     print("settings:")
     for key in DEFAULTS:
         print(f"  {key}={data[key]}")
+    st = read_stream_status()
+    if st:
+        print("last_stream=" + " ".join(f"{k}={st.get(k, '?')}" for k in
+                                          ("rate", "buffer_size", "xruns", "mode")))
     for irq, pci, aff, name in irq_table():
         print(f"usb_audio_irq={irq} controller={pci} affinity={aff} device={name}")
     rc, sink = run(["pactl", "get-default-sink"])
@@ -213,6 +243,11 @@ def apply_tuning():
         steps.append(("irq", ["apply-usb-audio-irq", data["irq_cpus"]]))
     if data["cstate_max_latency"] >= 0:
         steps.append(("cstates", ["apply-cstates", str(data["cstate_max_latency"])]))
+    if data["usb_keep_awake"]:
+        steps.append(("usb_awake", ["keep-usb-audio-awake"]))
+    if data["cpu_dma_latency"] >= 0:
+        steps.append(("cpu_dma_latency",
+                      ["apply-cpu-dma-latency", str(data["cpu_dma_latency"])]))
     if not steps:
         print("no tuning configured")
         return 0
@@ -240,7 +275,8 @@ def apply_tuning():
 def main(argv):
     usage = ("usage: wineasio-ctl {list|get KEY|set KEY VALUE|status|apply-bluetooth"
              "|irqs|set-irq-affinity CPUS|apply-irq|cstates|set-cstate-limit US|apply-cstates"
-             "|irq-threads|set-irq-thread-priority PRIO|apply-tuning|tuning-status}")
+             "|irq-threads|set-irq-thread-priority PRIO|apply-tuning|tuning-status"
+             "|stream-status|set-cpu-dma-latency US}")
     if len(argv) < 2:
         print(usage, file=sys.stderr)
         return 2
@@ -304,6 +340,18 @@ def main(argv):
         return apply_tuning()
     if cmd == "tuning-status":
         return tuning_status()
+    if cmd == "stream-status":
+        return stream_status()
+    if cmd == "set-cpu-dma-latency" and len(argv) == 3:
+        try:
+            save_settings({"cpu_dma_latency": argv[2]})
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
+        val = load_settings()["cpu_dma_latency"]
+        if val < 0:
+            return privileged(["reset-cpu-dma-latency"])
+        return privileged(["apply-cpu-dma-latency", str(val)])
     print(usage, file=sys.stderr)
     return 2
 

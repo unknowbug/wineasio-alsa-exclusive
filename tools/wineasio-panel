@@ -106,6 +106,22 @@ def tuning_status_text():
     return f"{when} 全部成功"
 
 
+def stream_status_text():
+    data = {}
+    try:
+        with open(os.path.join(config_dir(), "stream-status.conf"), encoding="utf-8") as f:
+            for line in f:
+                if "=" in line:
+                    k, v = line.strip().split("=", 1)
+                    data[k.strip()] = v.strip()
+    except OSError:
+        return "尚无播放记录"
+    if not data:
+        return "尚无播放记录"
+    return (f"xruns={data.get('xruns', '?')} rate={data.get('rate', '?')} "
+            f"buffer={data.get('buffer_size', '?')} mode={data.get('mode', '?')}")
+
+
 def status_text():
     s = load_settings()
     rc, sink, _ = run(["pactl", "get-default-sink"], timeout=5)
@@ -121,6 +137,7 @@ def status_text():
     lines.append("USB 音频 xHCI IRQ: " + irq_summary().replace("\n", " | "))
     lines.append("C-states: " + cstate_summary())
     lines.append("调优状态: " + tuning_status_text())
+    lines.append("上次流: " + stream_status_text())
     lines.append("当前设置: " + ", ".join(f"{k}={s[k]}" for k in DEFAULTS))
     return "\n".join(lines)
 
@@ -238,6 +255,10 @@ class Panel:
         self.mmap_mode = Gtk.CheckButton(label="MMAP / 零拷贝写入（use_mmap=1）")
         self.mmap_mode.set_active(bool(s["use_mmap"]))
         grid.attach(self.mmap_mode, 0, 5, 2, 1)
+        grid.attach(Gtk.Label(label="ASIO 回调线程 CPU（-1 = 不限）", xalign=0), 0, 6, 1, 1)
+        self.callback_cpu = Gtk.SpinButton.new_with_range(-1, max(0, (os.cpu_count() or 1) - 1), 1)
+        self.callback_cpu.set_value(s["callback_cpu"])
+        grid.attach(self.callback_cpu, 1, 6, 1, 1)
         note = Gtk.Label(label="有线 hw: 使用设置的 period/periods；BlueALSA 受 10 ms 最小周期约束，"
                                "44.1k 通常回退到 441 帧。修改后重启 ASIO 流 / Foobar 生效。", xalign=0)
         note.set_line_wrap(True)
@@ -254,6 +275,7 @@ class Panel:
                 "periods": int(self.periods.get_value()),
                 "rt_priority": int(self.rt.get_value()),
                 "audio_cpu": int(self.audio_cpu.get_value()),
+                "callback_cpu": int(self.callback_cpu.get_value()),
                 "buffer_align": 64 if self.align64.get_active() else 0,
                 "use_mmap": 1 if self.mmap_mode.get_active() else 0,
             })
@@ -383,6 +405,20 @@ class Panel:
         apply_ithr = Gtk.Button(label="应用（root）")
         apply_ithr.connect("clicked", self.apply_irq_thread_prio)
         grid.attach(apply_ithr, 2, 6, 1, 1)
+        grid.attach(Gtk.Label(label="USB 音频设备保持唤醒", xalign=0), 0, 7, 1, 1)
+        self.usb_awake = Gtk.CheckButton(label="power/control=on")
+        self.usb_awake.set_active(bool(cfg["usb_keep_awake"]))
+        grid.attach(self.usb_awake, 1, 7, 1, 1)
+        apply_usb = Gtk.Button(label="应用（root）")
+        apply_usb.connect("clicked", self.apply_usb_awake)
+        grid.attach(apply_usb, 2, 7, 1, 1)
+        grid.attach(Gtk.Label(label="PM QoS /dev/cpu_dma_latency (µs, -1=不管理)", xalign=0), 0, 8, 1, 1)
+        self.cpu_dma = Gtk.SpinButton.new_with_range(-1, 1000000, 1)
+        self.cpu_dma.set_value(int(cfg["cpu_dma_latency"]))
+        grid.attach(self.cpu_dma, 1, 8, 1, 1)
+        apply_dma = Gtk.Button(label="应用（root）")
+        apply_dma.connect("clicked", self.apply_cpu_dma)
+        grid.attach(apply_dma, 2, 8, 1, 1)
         grid.set_sensitive(is_root)
         note = Gtk.Label(label="governor 是系统级设置；每次只改一个变量，并按本机实际听感验收。"
                                "RT 限流改动临时生效，重启后由 sysctl 配置决定。", xalign=0)
@@ -438,6 +474,37 @@ class Panel:
             return
         if privileged(["set-irq-thread-priority", val], self.win):
             info_dialog(self.win, f"xHCI IRQ 线程已设为 SCHED_FIFO {val}；之后每次 ASIO 启动时会重放。")
+            self.refresh()
+
+    def apply_cpu_dma(self, *_):
+        val = int(self.cpu_dma.get_value())
+        try:
+            save_settings({"cpu_dma_latency": val})
+        except ValueError as e:
+            info_dialog(self.win, str(e), error=True)
+            return
+        args = (["apply-cpu-dma-latency", str(val)] if val >= 0
+                else ["reset-cpu-dma-latency"])
+        if privileged(args, self.win):
+            if val >= 0:
+                info_dialog(self.win, f"cpu_dma_latency 已设为 {val} µs（常驻进程持有）；之后每次 ASIO 启动时会重放。")
+            else:
+                info_dialog(self.win, "已释放 cpu_dma_latency 约束。")
+            self.refresh()
+
+    def apply_usb_awake(self, *_):
+        val = 1 if self.usb_awake.get_active() else 0
+        try:
+            save_settings({"usb_keep_awake": val})
+        except ValueError as e:
+            info_dialog(self.win, str(e), error=True)
+            return
+        if val:
+            if privileged(["keep-usb-audio-awake"], self.win):
+                info_dialog(self.win, "USB 音频设备已设为 power/control=on；之后每次 ASIO 启动时会重放。")
+                self.refresh()
+        else:
+            info_dialog(self.win, "usb_keep_awake=0 已保存（当前 power/control 不立即改变，重启后恢复系统默认）。")
             self.refresh()
 
     def apply_irq(self, *_):

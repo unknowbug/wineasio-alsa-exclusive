@@ -233,6 +233,30 @@ list_irq_threads() {
     done
 }
 
+usb_audio_devices() {
+    for dev in /sys/bus/usb/devices/*; do
+        [ -r "$dev/idVendor" ] || continue
+        for f in "$dev"/*/bInterfaceClass; do
+            [ -r "$f" ] || continue
+            if [ "$(cat "$f" 2>/dev/null)" = "01" ]; then
+                echo "$dev"
+                break
+            fi
+        done
+    done
+}
+
+keep_usb_audio_awake() {
+    found=
+    for dev in $(usb_audio_devices); do
+        [ -w "$dev/power/control" ] || continue
+        printf 'on\n' > "$dev/power/control"
+        echo "${dev##*/} power/control=$(cat "$dev/power/control" 2>/dev/null)"
+        found=1
+    done
+    [ -n "$found" ] || { echo "no USB audio device found" >&2; exit 1; }
+}
+
 set_irq_thread_priority() {
     prio=${1:-}
     case "$prio" in ''|*[!0-9]*) echo "invalid priority: $prio" >&2; exit 2 ;; esac
@@ -244,6 +268,46 @@ set_irq_thread_priority() {
         chrt -f -p "$prio" "$pid" >/dev/null || { echo "chrt failed for pid $pid" >&2; exit 1; }
         echo "pid $pid $(cat "/proc/$pid/comm" 2>/dev/null) SCHED_FIFO $prio"
     done
+}
+
+CPU_DMA_LATENCY_PIDFILE=/run/wineasio-cpu-dma-latency.pid
+
+apply_cpu_dma_latency() {
+    us=${1:-}
+    case "$us" in ''|*[!0-9]*) echo "invalid cpu_dma_latency: $us" >&2; exit 2 ;; esac
+    [ "$us" -le 1000000 ] || { echo "cpu_dma_latency must be 0..1000000" >&2; exit 2; }
+    if [ -r "$CPU_DMA_LATENCY_PIDFILE" ]; then
+        old=$(cat "$CPU_DMA_LATENCY_PIDFILE" 2>/dev/null || true)
+        if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
+            kill "$old" 2>/dev/null || true
+        fi
+    fi
+    helper="$(cd "$(dirname "$0")" && pwd)/wineasio-pmqos"
+    [ -x "$helper" ] || { echo "wineasio-pmqos helper not found" >&2; exit 1; }
+    setsid "$helper" "$us" >/dev/null 2>&1 &
+    i=0
+    while [ "$i" -lt 30 ]; do
+        sleep 0.1
+        if [ -r "$CPU_DMA_LATENCY_PIDFILE" ]; then
+            pid=$(cat "$CPU_DMA_LATENCY_PIDFILE" 2>/dev/null || true)
+            if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+                echo "cpu_dma_latency=$us pid=$pid"
+                return 0
+            fi
+        fi
+        i=$((i + 1))
+    done
+    echo "wineasio-pmqos did not start" >&2
+    exit 1
+}
+
+reset_cpu_dma_latency() {
+    if [ -r "$CPU_DMA_LATENCY_PIDFILE" ]; then
+        pid=$(cat "$CPU_DMA_LATENCY_PIDFILE" 2>/dev/null || true)
+        [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+        rm -f "$CPU_DMA_LATENCY_PIDFILE"
+    fi
+    echo "cpu_dma_latency released"
 }
 
 case "$cmd" in
@@ -292,12 +356,24 @@ case "$cmd" in
     irq-threads)
         list_irq_threads
         ;;
+    keep-usb-audio-awake)
+        require_root
+        keep_usb_audio_awake
+        ;;
     set-irq-thread-priority)
         require_root
         set_irq_thread_priority "${2:-}"
         ;;
+    apply-cpu-dma-latency)
+        require_root
+        apply_cpu_dma_latency "${2:-}"
+        ;;
+    reset-cpu-dma-latency)
+        require_root
+        reset_cpu_dma_latency
+        ;;
     *)
-        echo "usage: wineasio-admin {governors|set-governor GOV|get-rt-throttle|set-rt-throttle US|usb-audio-irqs|get-irq-affinity IRQ|set-irq-affinity IRQ CPUS|apply-usb-audio-irq CPUS|cstates|apply-cstates US|reset-cstates|irq-threads|set-irq-thread-priority PRIO}" >&2
+        echo "usage: wineasio-admin {governors|set-governor GOV|get-rt-throttle|set-rt-throttle US|usb-audio-irqs|get-irq-affinity IRQ|set-irq-affinity IRQ CPUS|apply-usb-audio-irq CPUS|cstates|apply-cstates US|reset-cstates|irq-threads|set-irq-thread-priority PRIO|keep-usb-audio-awake|apply-cpu-dma-latency US|reset-cpu-dma-latency}" >&2
         exit 2
         ;;
 esac

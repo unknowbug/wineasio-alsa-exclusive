@@ -60,9 +60,20 @@ mkdir -p "$ROOT/dist/lib/wine/x86_64-windows" "$ROOT/dist/lib/wine/x86_64-unix"
 cp -f "$ROOT/build_wine11/wineasio64.dll" "$ROOT/dist/lib/wine/x86_64-windows/"
 cp -f "$ROOT/build_wine11/wineasio64.so" "$ROOT/dist/lib/wine/x86_64-unix/"
 
+make -C "$ROOT" -f Makefile.wine11 32 \
+    WINE_PREFIX="$WINE_PREFIX" \
+    EXTRA_UNIX_CFLAGS="-I$WINE_SDK_INCLUDE"
+mkdir -p "$ROOT/dist/lib/wine/i386-windows"
+cp -f "$ROOT/build_wine11/wineasio.dll" "$ROOT/dist/lib/wine/i386-windows/"
+cp -f "$ROOT/build_wine11/wineasio.so" "$ROOT/dist/lib/wine/x86_64-unix/"
+
 echo
 echo "Staged:"
 ls -l "$ROOT/dist/lib/wine/x86_64-windows/wineasio64.dll" \
-      "$ROOT/dist/lib/wine/x86_64-unix/wineasio64.so"
+      "$ROOT/dist/lib/wine/x86_64-unix/wineasio64.so" \
+      "$ROOT/dist/lib/wine/i386-windows/wineasio.dll" \
+      "$ROOT/dist/lib/wine/x86_64-unix/wineasio.so"
 sha256sum "$ROOT/dist/lib/wine/x86_64-windows/wineasio64.dll" \
-          "$ROOT/dist/lib/wine/x86_64-unix/wineasio64.so"
+          "$ROOT/dist/lib/wine/x86_64-unix/wineasio64.so" \
+          "$ROOT/dist/lib/wine/i386-windows/wineasio.dll" \
+          "$ROOT/dist/lib/wine/x86_64-unix/wineasio.so"

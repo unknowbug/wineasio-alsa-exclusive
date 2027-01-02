@@ -30,11 +30,14 @@ period_frames=256
 periods=4
 rt_priority=80
 audio_cpu=-1
+callback_cpu=-1
 irq_cpus=
 cstate_max_latency=-1
 governor=
 rt_throttle=-1
 irq_thread_priority=-1
+usb_keep_awake=0
+cpu_dma_latency=-1
 buffer_align=0
 use_mmap=0
 bt_rate=44100
@@ -47,6 +50,9 @@ bt_idle_ms=2000
 | `periods` | 1..16 | Preferred ALSA buffer periods. |
 | `rt_priority` | 0..99 | `SCHED_FIFO` priority for the audio thread; 0 disables RT. Requires `RLIMIT_RTPRIO` at least this high. |
 | `audio_cpu` | -1 or 0..N-1 | CPU the ALSA audio thread is pinned to; -1 = no affinity. Read at stream Init. |
+| `callback_cpu` | -1 or 0..N-1 | CPU the ASIO callback (PE) thread is pinned to; -1 = no affinity. |
+| `usb_keep_awake` | 0 or 1 | 1 = at ASIO Start set `power/control=on` for USB audio devices (via `wineasio-admin keep-usb-audio-awake`). |
+| `cpu_dma_latency` | -1 or 0..1000000 | PM QoS `/dev/cpu_dma_latency` latency limit in µs; -1 = unmanaged. Applied by `apply-cpu-dma-latency` which starts a holder process (`wineasio-pmqos`, pid `/run/wineasio-cpu-dma-latency.pid`). |
 | `irq_cpus` | CPU list, e.g. `0` or `0-3,8`; empty = unmanaged | CPU list applied to the xHCI IRQ(s) of USB audio-class devices via `wineasio-admin`. |
 | `cstate_max_latency` | -1 or 0..1000000 | Disable every cpuidle state whose exit latency (µs) is above this value on all CPUs; -1 = no limit (applying it re-enables all states). Runtime only. |
 | `governor` | governor name or empty | CPU governor value saved and re-applied by `apply-tuning` at ASIO Start (empty = unmanaged). |
@@ -106,6 +112,10 @@ DSP resampler.
 ~/.config/wineasio/bin/wineasio-ctl set rt_throttle 950000
 ~/.config/wineasio/bin/wineasio-ctl apply-tuning
 ~/.config/wineasio/bin/wineasio-ctl tuning-status
+~/.config/wineasio/bin/wineasio-ctl stream-status
+~/.config/wineasio/bin/wineasio-ctl set callback_cpu 3
+~/.config/wineasio/bin/wineasio-ctl set usb_keep_awake 1
+~/.config/wineasio/bin/wineasio-ctl set-cpu-dma-latency 10
 ~/.config/wineasio/bin/wineasio-ctl status
 ```
 
@@ -140,6 +150,9 @@ apply-cstates US
 reset-cstates
 irq-threads
 set-irq-thread-priority PRIO
+keep-usb-audio-awake
+apply-cpu-dma-latency US
+reset-cpu-dma-latency
 ```
 
 `irq-threads` lists the kernel `irq/<N>-*` threads of the USB-audio xHCI

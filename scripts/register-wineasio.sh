@@ -51,7 +51,10 @@ install -m 0755 "$ROOT/scripts/wineasio-bluetooth-setup.sh" "$CONFIG_DIR/bin/win
 install -m 0755 "$ROOT/tools/wineasio-ctl" "$CONFIG_DIR/bin/wineasio-ctl"
 install -m 0755 "$ROOT/tools/wineasio-panel" "$CONFIG_DIR/bin/wineasio-panel"
 install -m 0755 "$ROOT/tools/wineasio-admin" "$CONFIG_DIR/bin/wineasio-admin"
+install -m 0755 "$ROOT/tools/wineasio-pmqos" "$CONFIG_DIR/bin/wineasio-pmqos"
 install -m 0644 "$ROOT/tools/wineasio_settings.py" "$CONFIG_DIR/bin/wineasio_settings.py"
+install -m 0755 "$ROOT/scripts/wineasio-hotplug-watch" "$CONFIG_DIR/bin/wineasio-hotplug-watch"
+printf '%s\n' "$WINEPREFIX" > "$CONFIG_DIR/prefix"
 
 export WINEPREFIX
 export WINEDLLPATH="$ROOT/dist/lib/wine"
@@ -66,6 +69,14 @@ fi
 
 "$WINE_BIN" regsvr32 /s wineasio64.dll
 "$WINE_BIN" reg query 'HKLM\Software\ASIO\WineASIO'
+
+DLL32="$ROOT/dist/lib/wine/i386-windows/wineasio.dll"
+SYSWOW64="$WINEPREFIX/drive_c/windows/syswow64"
+if [ -f "$DLL32" ] && [ -d "$SYSWOW64" ]; then
+    cp -f "$DLL32" "$SYSWOW64/wineasio.dll"
+    "$WINE_BIN" regsvr32 /s 'C:\windows\syswow64\wineasio.dll'
+    "$WINE_BIN" reg query 'HKLM\Software\ASIO\WineASIO'
+fi
 
 if [ "${WINEASIO_BLUETOOTH:-0}" = "1" ]; then
     "$CONFIG_DIR/bin/wineasio-bluetooth-setup.sh" enable

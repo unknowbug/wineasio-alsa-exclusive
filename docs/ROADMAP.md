@@ -37,20 +37,25 @@ no mixing, no volume processing, no dither; unsupported rates return
 - Optional ALSA mmap write path (`use_mmap=1`, `snd_pcm_mmap_begin/commit`
   directly into the mapped ring, no staging copy; falls back to RW if the
   device rejects mmap access). Default 0 = `snd_pcm_writei`.
-- 32-bit PE build compiles; runtime validation still pending.
+- Stream status file (`stream-status.conf`) written at Stop: rate, format,
+  period, buffer, xruns, mode, device; `wineasio-ctl stream-status` and the
+  panel status page display it.
+- Optional ASIO callback-thread CPU affinity (`callback_cpu`).
+- Optional USB keep-awake (`usb_keep_awake`, `wineasio-admin
+  keep-usb-audio-awake`) applied at ASIO Start.
+- Optional PM QoS `/dev/cpu_dma_latency` (`cpu_dma_latency`, holder process
+  `wineasio-pmqos`, `apply-cpu-dma-latency` / `reset-cpu-dma-latency`).
+- Configurable slot limit (`WINEASIO_MAX_SLOTS`, default 8) and hotplug
+  watcher (`scripts/wineasio-hotplug-watch`).
+- 32-bit PE (i386-windows/wineasio.dll, WoW64 x86_64-unix/wineasio.so) builds; runtime validated with a 32-bit test host (thiscall ASIO vtable, stdcall IUnknown; 48 kHz playback, callbacks=285). Device registry is written to both 64-bit and 32-bit (Wow6432Node) views by enumerate-alsa-devices.sh.
 
 ## Pending — system scheduling and power
 
-- Evaluate `/dev/cpu_dma_latency` (PM QoS) as an alternative to cpuidle disable.
-- Test global USB autosuspend / per-device delay; current devices already
-  `power/control=on`.
-- `threadirqs` stays a documented kernel boot parameter (not set by WineASIO);
-  when it is enabled, `wineasio-admin set-irq-thread-priority PRIO` (also
-  exposed on the root-only control-panel page and `wineasio-ctl`) sets the
-  xHCI IRQ thread priority with `chrt`.
-- Consider optional CPU affinity for the PE callback thread.
+- `threadirqs` stays a documented kernel boot parameter (not set by WineASIO).
 - Optional boot-time persistence is documented but not installed by default.
-- Keep RT 80 unchanged during governor/C-state A/B.
+- Measure the optional mmap path against the RW path: 48 kHz / 256 frames /
+  3 s test host on the reference machine showed no xrun and CPU within noise
+  (user+sys 0.09-0.11 s both paths); needs a longer listening/CI run.
 
 ## Pending — driver code
 
@@ -60,14 +65,10 @@ no mixing, no volume processing, no dither; unsupported rates return
 ## Pending — generality / features
 
 - 32-bit ASIOhost runtime validation and deployment.
-- Optional automatic hotplug registry refresh (udev helper; host restart still
-  needed for ASIO enumeration).
-- Default enumeration policy: USB-only now, `--all` option; slot limit 8.
-- Capture support (Behringer has 48k capture; XMOS has playback only).
-- Multichannel support (current hardware is 2ch; backend fixed to 2 outputs).
-- DSD/DoP investigation (XMOS exposes S32_LE only; rate list has 176.4k but
-  no 352.8k).
-- Optional direct PipeWire metadata query instead of the state-file/mapping path.
+- Hotplug watcher (`scripts/wineasio-hotplug-watch`) polls /proc/asound/cards and re-runs enumeration; a udev rule/systemd user unit is not installed by default.
+- Enumeration: USB-only default, `--all` option, slot limit `WINEASIO_MAX_SLOTS` (1..64, default 8).
+- Capture / multichannel / DSD-DoP: not implemented. The backend opens a playback PCM only (num_inputs = 0) and is fixed to 2 channels; the PCM2902 has capture, XMOS playback only; XMOS exposes S32_LE only (176.4k, no 352.8k for DoP). These need separate stream design work.
+- Optional direct PipeWire metadata query instead of the state-file/mapping path (not implemented).
 
 ## Pending — project / upstream
 

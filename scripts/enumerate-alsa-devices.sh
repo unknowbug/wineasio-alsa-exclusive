@@ -36,6 +36,16 @@ fi
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/wineasio"
 mkdir -p "$CONFIG_DIR"
 SLOTMAP="$CONFIG_DIR/slots.conf"
+MAX_SLOTS=${WINEASIO_MAX_SLOTS:-8}
+HAVE_REG32=0
+if [ -e "$WINEPREFIX/drive_c/windows/syswow64/reg.exe" ]; then
+    HAVE_REG32=1
+fi
+reg32() {
+    "$WINE_BIN" 'C:\windows\syswow64\reg.exe' "$@"
+}
+case "$MAX_SLOTS" in ''|*[!0-9]*) echo "WINEASIO_MAX_SLOTS must be a number" >&2; exit 2 ;; esac
+[ "$MAX_SLOTS" -ge 1 ] && [ "$MAX_SLOTS" -le 64 ] || { echo "WINEASIO_MAX_SLOTS must be 1..64" >&2; exit 2; }
 SINKMAP="$CONFIG_DIR/pipewire-sink-map.conf"
 touch "$SLOTMAP"
 export WINEPREFIX
@@ -44,6 +54,21 @@ export WINEDEBUG=-all
 # Remove the old active device configuration, keeping slots.conf for stable
 # card:device -> slot assignments.
 "$WINE_BIN" reg delete 'HKLM\Software\WineASIO\Devices' /f >/dev/null 2>&1 || true
+if [ "$HAVE_REG32" = 1 ]; then
+    reg32 delete 'HKLM\Software\WineASIO\Devices' /f >/dev/null 2>&1 || true
+fi
+
+write_device_key() {
+    slot=$1; disp=$2; desc=$3; devstr=$4
+    "$WINE_BIN" reg add "HKLM\\Software\\WineASIO\\Devices\\${slot}" /v Name /d "$disp" /f >/dev/null
+    "$WINE_BIN" reg add "HKLM\\Software\\WineASIO\\Devices\\${slot}" /v Description /d "$desc" /f >/dev/null
+    "$WINE_BIN" reg add "HKLM\\Software\\WineASIO\\Devices\\${slot}" /v Device /d "$devstr" /f >/dev/null
+    if [ "$HAVE_REG32" = 1 ]; then
+        reg32 add "HKLM\\Software\\WineASIO\\Devices\\${slot}" /v Name /d "$disp" /f >/dev/null
+        reg32 add "HKLM\\Software\\WineASIO\\Devices\\${slot}" /v Description /d "$desc" /f >/dev/null
+        reg32 add "HKLM\\Software\\WineASIO\\Devices\\${slot}" /v Device /d "$devstr" /f >/dev/null
+    fi
+}
 
 find_slot() {
     local key=$1 slot
@@ -52,7 +77,7 @@ find_slot() {
         printf '%s\n' "$slot"
         return 0
     fi
-    for slot in $(seq 1 8); do
+    for slot in $(seq 1 "$MAX_SLOTS"); do
         if ! grep -qE "^[^=]+=${slot}$" "$SLOTMAP"; then
             printf '%s=%s\n' "$key" "$slot" >> "$SLOTMAP"
             printf '%s\n' "$slot"
@@ -84,12 +109,7 @@ while IFS='|' read -r card id name; do
         desc="WineASIO Driver ($disp)"
         devstr="hw:CARD=${id},DEV=${devnum}"
 
-        "$WINE_BIN" reg add "HKLM\\Software\\WineASIO\\Devices\\${slot}" \
-            /v Name /d "$disp" /f >/dev/null
-        "$WINE_BIN" reg add "HKLM\\Software\\WineASIO\\Devices\\${slot}" \
-            /v Description /d "$desc" /f >/dev/null
-        "$WINE_BIN" reg add "HKLM\\Software\\WineASIO\\Devices\\${slot}" \
-            /v Device /d "$devstr" /f >/dev/null
+        write_device_key "$slot" "$disp" "$desc" "$devstr"
         echo "WineASIO slot $slot: $devstr ($disp)"
         found=$((found + 1))
         count=$((count + 1))
@@ -130,12 +150,7 @@ if command -v bluetoothctl >/dev/null 2>&1 && command -v bluealsa-cli >/dev/null
         disp="Bluetooth: ${bname:-$mac}"
         desc="WineASIO Driver (${disp})"
         devstr="bluealsa:DEV=${mac},PROFILE=a2dp"
-        "$WINE_BIN" reg add "HKLM\\Software\\WineASIO\\Devices\\${slot}" \
-            /v Name /d "$disp" /f >/dev/null
-        "$WINE_BIN" reg add "HKLM\\Software\\WineASIO\\Devices\\${slot}" \
-            /v Description /d "$desc" /f >/dev/null
-        "$WINE_BIN" reg add "HKLM\\Software\\WineASIO\\Devices\\${slot}" \
-            /v Device /d "$devstr" /f >/dev/null
+        write_device_key "$slot" "$disp" "$desc" "$devstr"
         echo "WineASIO slot $slot: $devstr ($disp)"
         found=$((found + 1))
     done < <(bluetoothctl devices 2>/dev/null | awk '/^Device /{print $2 "|" substr($0, index($0,$3))}')

@@ -8,20 +8,24 @@ DEFAULTS = {
     "periods": 4,
     "rt_priority": 80,
     "audio_cpu": -1,
+    "callback_cpu": -1,
     "irq_cpus": "",
     "cstate_max_latency": -1,
     "governor": "",
     "rt_throttle": -1,
     "irq_thread_priority": -1,
+    "usb_keep_awake": 0,
+    "cpu_dma_latency": -1,
     "buffer_align": 0,
     "use_mmap": 0,
     "bt_rate": 44100,
     "bt_idle_ms": 2000,
 }
 
-ORDER = ("period_frames", "periods", "rt_priority", "audio_cpu", "irq_cpus",
+ORDER = ("period_frames", "periods", "rt_priority", "audio_cpu", "callback_cpu", "irq_cpus",
          "cstate_max_latency", "governor", "rt_throttle", "irq_thread_priority",
-         "buffer_align", "use_mmap", "bt_rate", "bt_idle_ms")
+         "usb_keep_awake", "cpu_dma_latency", "buffer_align", "use_mmap",
+         "bt_rate", "bt_idle_ms")
 
 
 def _invoking_home():
@@ -128,6 +132,10 @@ def validate(key, value):
         ncpu = os.cpu_count() or 1
         if value != -1 and not 0 <= value < ncpu:
             raise ValueError(f"audio_cpu must be -1 or 0..{ncpu - 1}")
+    if key == "callback_cpu":
+        ncpu = os.cpu_count() or 1
+        if value != -1 and not 0 <= value < ncpu:
+            raise ValueError(f"callback_cpu must be -1 or 0..{ncpu - 1}")
     if key == "cstate_max_latency":
         if value != -1 and not 0 <= value <= 1000000:
             raise ValueError("cstate_max_latency must be -1 (no limit) or 0..1000000")
@@ -141,6 +149,11 @@ def validate(key, value):
         raise ValueError("buffer_align must be 0 or 64")
     if key == "use_mmap" and value not in (0, 1):
         raise ValueError("use_mmap must be 0 or 1")
+    if key == "usb_keep_awake" and value not in (0, 1):
+        raise ValueError("usb_keep_awake must be 0 or 1")
+    if key == "cpu_dma_latency":
+        if value != -1 and not 0 <= value <= 1000000:
+            raise ValueError("cpu_dma_latency must be -1 (unmanaged) or 0..1000000")
     if key == "bt_rate" and value not in (44100, 48000):
         raise ValueError("bt_rate must be 44100 or 48000")
     if key == "bt_idle_ms" and not 0 <= value <= 60000:
