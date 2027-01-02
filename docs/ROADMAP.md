@@ -73,7 +73,7 @@ no mixing, no volume processing, no dither; unsupported rates return
 ## Pending — project / upstream
 
 - Upstream issue/discussion pointing to `docs/UPSTREAM_RFC.md`.
-- CI, packaging, and automated hardware-independent tests.
+- CI, packaging: `tests/test_settings_unit.py` covers settings validation (hardware-independent); full CI still pending.
 - Hardware-side experiments remain separate: USB isolation, linear supplies,
   FPGA/SRAM FIFO reclock; software only reduces interference.
 
