@@ -116,9 +116,13 @@ CPU governor, `sched_rt_runtime_us`, USB-audio xHCI IRQ affinity,
 `cstate_max_latency` and the xHCI IRQ-thread priority. The page is disabled
 (greyed out) when the panel is not running as root; a notice says that root
 (pkexec / sudo) is required and that changing system scheduling, IRQ affinity
-or C-state limits may affect system stability. A button tries to relaunch the
-panel through `pkexec`. Launch it as root explicitly with
-`pkexec ~/.config/wineasio/bin/wineasio-panel`.
+or C-state limits may affect system stability. A button relaunches the panel
+through `pkexec`; since pkexec drops `DISPLAY`/`XAUTHORITY` by default, the
+launcher passes them (plus `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`,
+`DBUS_SESSION_BUS_ADDRESS`) through `/usr/bin/env`. Launch it as root explicitly
+with `pkexec /usr/bin/env DISPLAY=$DISPLAY XAUTHORITY=$XAUTHORITY ~/.config/wineasio/bin/wineasio-panel`.
+When running as root the settings file still resolves to the invoking desktop
+user's `~/.config/wineasio` (via `PKEXEC_UID`/`SUDO_UID`).
 
 Applying the controls runs `wineasio-admin`, which exposes:
 
