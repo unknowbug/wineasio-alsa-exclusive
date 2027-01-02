@@ -107,13 +107,16 @@ Directly as root: `wineasio-admin apply-usb-audio-irq 0` or
 on its CPU/system page; `wineasio-admin` is called through `pkexec`.
 
 The driver applies the configured settings automatically when an ASIO stream
-starts: it spawns `wineasio-ctl apply-tuning` detached (no wait, stdio to
-/dev/null), so playback start stays fast. The helper reads `irq_cpus` and
-`cstate_max_latency` from `settings.conf` and only uses `sudo -n`; an empty
-`irq_cpus` or a negative `cstate_max_latency` is skipped. Results are appended
-to `~/.config/wineasio/tuning.log`. A manual run is `wineasio-ctl
-apply-tuning` (for example when starting Foobar through a wrapper script).
-Nothing is installed as a boot unit.
+starts (before PCM setup): it spawns `wineasio-ctl apply-tuning` detached (no
+wait, stdio to /dev/null), so playback start stays fast. The helper reads
+`governor`, `rt_throttle`, `irq_thread_priority`, `irq_cpus` and
+`cstate_max_latency` from `settings.conf` and only uses `sudo -n`; empty or
+negative values are skipped. Results are appended to
+`~/.config/wineasio/tuning.log`, the last result is in
+`tuning-status.json`, and failed steps trigger a `notify-send` desktop
+notification (best effort). Check with `wineasio-ctl tuning-status`; a manual
+run is `wineasio-ctl apply-tuning` (for example when starting Foobar through
+a wrapper script). Nothing is installed as a boot unit.
 
 The topology (SMT sibling, shared L3, CPPC rating where the firmware exposes
 it) can be read from:

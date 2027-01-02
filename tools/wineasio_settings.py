@@ -10,6 +10,9 @@ DEFAULTS = {
     "audio_cpu": -1,
     "irq_cpus": "",
     "cstate_max_latency": -1,
+    "governor": "",
+    "rt_throttle": -1,
+    "irq_thread_priority": -1,
     "buffer_align": 0,
     "use_mmap": 0,
     "bt_rate": 44100,
@@ -17,7 +20,8 @@ DEFAULTS = {
 }
 
 ORDER = ("period_frames", "periods", "rt_priority", "audio_cpu", "irq_cpus",
-         "cstate_max_latency", "buffer_align", "use_mmap", "bt_rate", "bt_idle_ms")
+         "cstate_max_latency", "governor", "rt_throttle", "irq_thread_priority",
+         "buffer_align", "use_mmap", "bt_rate", "bt_idle_ms")
 
 
 def config_dir():
@@ -73,7 +77,7 @@ def load_settings():
                 if key not in data:
                     continue
                 value = value.strip()
-                if key == "irq_cpus":
+                if key in ("irq_cpus", "governor"):
                     data[key] = value
                     continue
                 try:
@@ -90,6 +94,11 @@ def validate(key, value):
         raise ValueError(f"unknown setting: {key}")
     if key == "irq_cpus":
         return normalize_cpu_list(value)
+    if key == "governor":
+        text = str(value).strip()
+        if text and (len(text) > 32 or not all(c.isalnum() or c in "_-" for c in text)):
+            raise ValueError("governor must be a governor name or empty")
+        return text
     try:
         value = int(value)
     except (TypeError, ValueError):
@@ -107,6 +116,12 @@ def validate(key, value):
     if key == "cstate_max_latency":
         if value != -1 and not 0 <= value <= 1000000:
             raise ValueError("cstate_max_latency must be -1 (no limit) or 0..1000000")
+    if key == "rt_throttle":
+        if value != -1 and not 1000 <= value <= 1000000:
+            raise ValueError("rt_throttle must be -1 (unmanaged) or 1000..1000000")
+    if key == "irq_thread_priority":
+        if value != -1 and not 1 <= value <= 99:
+            raise ValueError("irq_thread_priority must be -1 (unmanaged) or 1..99")
     if key == "buffer_align" and value not in (0, 64):
         raise ValueError("buffer_align must be 0 or 64")
     if key == "use_mmap" and value not in (0, 1):

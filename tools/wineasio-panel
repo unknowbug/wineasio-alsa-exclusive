@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """GTK3 control panel for WineASIO runtime settings and system tuning."""
 
+import json
 import os
 import subprocess
 import sys
@@ -10,7 +11,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from wineasio_settings import DEFAULTS, load_settings, save_settings  # noqa: E402
+from wineasio_settings import DEFAULTS, config_dir, load_settings, save_settings  # noqa: E402
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 
@@ -84,6 +85,27 @@ def cstate_summary():
     return "; ".join(rows) or out.strip()
 
 
+def tuning_status():
+    """Return (time, failed_steps, results) from the last apply-tuning run."""
+    try:
+        with open(os.path.join(config_dir(), "tuning-status.json"), "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None, [], []
+    results = data.get("results", [])
+    failed = [r.get("step") for r in results if r.get("rc")]
+    return data.get("time", "?"), failed, results
+
+
+def tuning_status_text():
+    when, failed, results = tuning_status()
+    if when is None:
+        return "尚未运行 apply-tuning"
+    if failed:
+        return f"{when} 失败步骤: {', '.join(str(x) for x in failed)}（详见 tuning.log）"
+    return f"{when} 全部成功"
+
+
 def status_text():
     s = load_settings()
     rc, sink, _ = run(["pactl", "get-default-sink"], timeout=5)
@@ -98,6 +120,7 @@ def status_text():
     lines.append(f"sched_rt_runtime_us: {read_file('/proc/sys/kernel/sched_rt_runtime_us')}")
     lines.append("USB 音频 xHCI IRQ: " + irq_summary().replace("\n", " | "))
     lines.append("C-states: " + cstate_summary())
+    lines.append("调优状态: " + tuning_status_text())
     lines.append("当前设置: " + ", ".join(f"{k}={s[k]}" for k in DEFAULTS))
     return "\n".join(lines)
 
@@ -162,6 +185,12 @@ class Panel:
         nb.append_page(self.build_system(), Gtk.Label(label="CPU / 系统（需 root）"))
         nb.append_page(self.build_diag(), Gtk.Label(label="诊断"))
         self.refresh()
+        when, failed, results = tuning_status()
+        if failed:
+            details = "; ".join(f"{r.get('step')} rc={r.get('rc')}" for r in results if r.get("rc"))
+            info_dialog(self.win,
+                        f"上次 ASIO 启动时的调优没有完全生效：\n{details}\n\n"
+                        "详见 ~/.config/wineasio/tuning.log", error=True)
 
     def grid_page(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -300,20 +329,25 @@ class Panel:
         for g in avail:
             self.gov.append(g, g)
         cur = read_file("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
-        if cur and cur not in avail:
-            self.gov.append(cur, cur)
-        if cur:
-            self.gov.set_active_id(cur)
+        cfg = load_settings()
+        gov0 = cfg["governor"] or cur
+        if gov0 and gov0 not in avail:
+            self.gov.append(gov0, gov0)
+        if gov0:
+            self.gov.set_active_id(gov0)
         grid.attach(self.gov, 1, 0, 1, 1)
         apply_gov = Gtk.Button(label="应用 governor（pkexec）")
         apply_gov.connect("clicked", self.apply_governor)
         grid.attach(apply_gov, 2, 0, 1, 1)
         grid.attach(Gtk.Label(label="sched_rt_runtime_us", xalign=0), 0, 1, 1, 1)
         self.rt_throttle = Gtk.SpinButton.new_with_range(1000, 1000000, 1000)
-        try:
-            self.rt_throttle.set_value(int(read_file("/proc/sys/kernel/sched_rt_runtime_us")))
-        except ValueError:
-            pass
+        rt0 = cfg["rt_throttle"]
+        if rt0 < 0:
+            try:
+                rt0 = int(read_file("/proc/sys/kernel/sched_rt_runtime_us"))
+            except ValueError:
+                rt0 = 950000
+        self.rt_throttle.set_value(rt0)
         grid.attach(self.rt_throttle, 1, 1, 1, 1)
         apply_rt = Gtk.Button(label="应用（pkexec）")
         apply_rt.connect("clicked", self.apply_rt_throttle)
@@ -341,7 +375,7 @@ class Panel:
         grid.attach(self.cstate_label, 0, 5, 3, 1)
         grid.attach(Gtk.Label(label="xHCI IRQ 线程优先级（需 threadirqs，1-99）", xalign=0), 0, 6, 1, 1)
         self.irq_thread_prio = Gtk.SpinButton.new_with_range(1, 99, 1)
-        self.irq_thread_prio.set_value(90)
+        self.irq_thread_prio.set_value(cfg["irq_thread_priority"] if cfg["irq_thread_priority"] >= 0 else 90)
         grid.attach(self.irq_thread_prio, 1, 6, 1, 1)
         apply_ithr = Gtk.Button(label="应用（root）")
         apply_ithr.connect("clicked", self.apply_irq_thread_prio)
@@ -355,14 +389,26 @@ class Panel:
 
     def apply_governor(self, *_):
         gov = self.gov.get_active_id()
-        if gov and privileged(["set-governor", gov], self.win):
-            info_dialog(self.win, f"governor 已设置为 {gov}。")
+        if not gov:
+            return
+        try:
+            save_settings({"governor": gov})
+        except ValueError as e:
+            info_dialog(self.win, str(e), True)
+            return
+        if privileged(["set-governor", gov], self.win):
+            info_dialog(self.win, f"governor 已设置为 {gov}；之后每次 ASIO 启动时会重放。")
             self.refresh()
 
     def apply_rt_throttle(self, *_):
         val = str(int(self.rt_throttle.get_value()))
+        try:
+            save_settings({"rt_throttle": int(val)})
+        except ValueError as e:
+            info_dialog(self.win, str(e), True)
+            return
         if privileged(["set-rt-throttle", val], self.win):
-            info_dialog(self.win, f"sched_rt_runtime_us 已设置为 {val}。")
+            info_dialog(self.win, f"sched_rt_runtime_us 已设置为 {val}；之后每次 ASIO 启动时会重放。")
             self.refresh()
 
     def relaunch_as_root(self, *_):
@@ -373,8 +419,13 @@ class Panel:
 
     def apply_irq_thread_prio(self, *_):
         val = str(int(self.irq_thread_prio.get_value()))
+        try:
+            save_settings({"irq_thread_priority": int(val)})
+        except ValueError as e:
+            info_dialog(self.win, str(e), True)
+            return
         if privileged(["set-irq-thread-priority", val], self.win):
-            info_dialog(self.win, f"xHCI IRQ 线程已设为 SCHED_FIFO {val}。")
+            info_dialog(self.win, f"xHCI IRQ 线程已设为 SCHED_FIFO {val}；之后每次 ASIO 启动时会重放。")
             self.refresh()
 
     def apply_irq(self, *_):

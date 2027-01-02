@@ -32,6 +32,9 @@ rt_priority=80
 audio_cpu=-1
 irq_cpus=
 cstate_max_latency=-1
+governor=
+rt_throttle=-1
+irq_thread_priority=-1
 buffer_align=0
 use_mmap=0
 bt_rate=44100
@@ -46,6 +49,9 @@ bt_idle_ms=2000
 | `audio_cpu` | -1 or 0..N-1 | CPU the ALSA audio thread is pinned to; -1 = no affinity. Read at stream Init. |
 | `irq_cpus` | CPU list, e.g. `0` or `0-3,8`; empty = unmanaged | CPU list applied to the xHCI IRQ(s) of USB audio-class devices via `wineasio-admin`. |
 | `cstate_max_latency` | -1 or 0..1000000 | Disable every cpuidle state whose exit latency (µs) is above this value on all CPUs; -1 = no limit (applying it re-enables all states). Runtime only. |
+| `governor` | governor name or empty | CPU governor value saved and re-applied by `apply-tuning` at ASIO Start (empty = unmanaged). |
+| `rt_throttle` | -1 or 1000..1000000 | `sched_rt_runtime_us` value saved and re-applied at ASIO Start (-1 = unmanaged). |
+| `irq_thread_priority` | -1 or 1..99 | `SCHED_FIFO` priority for the USB-audio xHCI IRQ thread (needs `threadirqs`); saved and re-applied at ASIO Start (-1 = unmanaged). |
 | `buffer_align` | 0 or 64 | 0 = plain `calloc` staging buffer; 64 = 64-byte aligned `posix_memalign` buffer (size rounded up to a cache line). Read at stream Init. |
 | `use_mmap` | 0 or 1 | 0 = RW interleaved `snd_pcm_writei` path; 1 = write directly into the ALSA mmap ring via `snd_pcm_mmap_begin/commit` (no staging copy). Falls back to RW if the device rejects mmap access. Read at stream Init. |
 | `bt_rate` | 44100 or 48000 | Fixed BlueALSA/ASIO endpoint rate. The setup script writes `--a2dp-force-audio-cd` for 44100. |
@@ -60,15 +66,22 @@ DSP resampler.
 
 - Buffer, RT priority, `audio_cpu`, `buffer_align`, `use_mmap`, Bluetooth rate
   and grace: next ASIO stream / Foobar restart.
-- CPU governor, `sched_rt_runtime_us`, and IRQ affinity (`set-irq-affinity` /
-  `apply-irq`), C-state limit (`set-cstate-limit` / `apply-cstates`): immediate
-  system changes. IRQ affinity and C-state limits are runtime only; the kernel
-  resets them on reboot, the values stay in `settings.conf`.
-- IRQ affinity and C-state limit are also re-applied automatically when an
-  ASIO stream starts: the driver spawns `wineasio-ctl apply-tuning` detached.
-  It reads `irq_cpus` and `cstate_max_latency`, uses only `sudo -n` (never a
-  prompt), skips empty/negative values, and appends results to
+- CPU governor, `sched_rt_runtime_us`, IRQ-thread priority, IRQ affinity and
+  C-state limit: immediate system changes when applied from the panel (after
+  the value is saved to `settings.conf`). They are runtime only; the kernel
+  resets them on reboot.
+- All of them are re-applied automatically when an ASIO stream starts: the
+  driver spawns `wineasio-ctl apply-tuning` detached before PCM setup. It
+  reads `governor`, `rt_throttle`, `irq_thread_priority`, `irq_cpus` and
+  `cstate_max_latency`, uses only `sudo -n` (never a prompt), skips
+  empty/negative values, and appends results to
   `~/.config/wineasio/tuning.log`. No boot unit is installed.
+- `apply-tuning` also writes the last result to
+  `~/.config/wineasio/tuning-status.json`. If any step fails it shows a desktop
+  notification via `notify-send` (best effort); `wineasio-ctl tuning-status`
+  prints the last result and exits non-zero on failure; the panel shows the
+  last status in its status page and raises a warning dialog at start when
+  the last run had failed steps.
 - Bluetooth rate changes also require `wineasio-bluetooth-setup.sh enable`
   (the panel's **Apply Bluetooth rate** button does this; it reloads the
   BlueALSA drop-in and restarts WirePlumber/BlueALSA as needed).
@@ -89,7 +102,10 @@ DSP resampler.
 ~/.config/wineasio/bin/wineasio-ctl apply-cstates
 ~/.config/wineasio/bin/wineasio-ctl set buffer_align 64
 ~/.config/wineasio/bin/wineasio-ctl set use_mmap 1
+~/.config/wineasio/bin/wineasio-ctl set governor powersave
+~/.config/wineasio/bin/wineasio-ctl set rt_throttle 950000
 ~/.config/wineasio/bin/wineasio-ctl apply-tuning
+~/.config/wineasio/bin/wineasio-ctl tuning-status
 ~/.config/wineasio/bin/wineasio-ctl status
 ```
 

@@ -1379,6 +1379,10 @@ static NTSTATUS asio_start(void *args)
         params->result = ASE_InvalidMode;
         return STATUS_SUCCESS;
     }
+    /* Re-apply the configured root-level tuning as early as possible: the
+     * detached helper runs alongside PCM setup instead of after the audio
+     * thread has already started. */
+    ctl_apply_tuning_async();
     if (__atomic_load_n(&stream->device_lost, __ATOMIC_ACQUIRE) || !stream->pcm) {
         if (stream->pcm) {
             snd_pcm_close(stream->pcm);
@@ -1440,7 +1444,6 @@ static NTSTATUS asio_start(void *args)
     }
     stream->audio_thread = thread;
     stream->thread_started = TRUE;
-    ctl_apply_tuning_async();
     params->result = ASE_OK;
     return STATUS_SUCCESS;
 }

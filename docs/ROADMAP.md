@@ -26,9 +26,12 @@ no mixing, no volume processing, no dither; unsupported rates return
   `reset-cstates`): per-CPU cpuidle state disable by exit latency; validated
   on the reference machine (`cstate_max_latency=20` disables C3 at 350 µs,
   keeps C1/C2).
-- Automatic apply of `irq_cpus` and `cstate_max_latency` when an ASIO stream
-  starts (driver spawns `wineasio-ctl apply-tuning`, detached, `sudo -n`
+- Automatic apply of `governor`, `rt_throttle`, `irq_thread_priority`,
+  `irq_cpus` and `cstate_max_latency` when an ASIO stream starts (driver
+  spawns `wineasio-ctl apply-tuning` detached before PCM setup, `sudo -n`
   only); tuned settings are applied per playback session, no boot unit.
+  Result is stored in `tuning-status.json`, failures notify via `notify-send`
+  and surface in `wineasio-ctl tuning-status` and the control panel.
 - Optional 64-byte aligned `alsa_buf` (`buffer_align=64`, `posix_memalign`, size
   rounded up to a cache line; default 0 = plain calloc).
 - Optional ALSA mmap write path (`use_mmap=1`, `snd_pcm_mmap_begin/commit`
