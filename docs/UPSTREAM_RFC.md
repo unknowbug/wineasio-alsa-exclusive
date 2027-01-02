@@ -29,14 +29,20 @@ A direct ALSA backend fills that gap without adding another server. The referenc
 - `asio_pe.c`: Wine 11 PE side, with the standard default entry and eight fixed slot entries loaded from registry configuration.
 - `unixlib.h`: existing PE/unixlib parameter ABI.
 - `pw-reserve`: optional external helper. The child is started with `fork`/`exec` before `snd_pcm_open`; it is terminated when the ASIO stream exits. `pw-reserve` is a D-Bus `org.freedesktop.ReserveDevice1` client and is not part of the sample path.
-- `scripts/enumerate-alsa-devices.sh`: enumerates `/proc/asound`, maintains a stable card:device slot map, writes `HKLM\Software\WineASIO\Devices\<slot>`, and generates the PipeWire sink-to-ALSA map.
-- Default sink resolution first reads WirePlumber's `default-nodes` state and the generated sink map, falling back to `pactl` only when the state is absent.
+- `scripts/enumerate-alsa-devices.sh`: enumerates `/proc/asound`, maintains a stable card:device slot map, writes `HKLM\Software\WineASIO\Devices\<slot>` (both 64-bit and 32-bit Wow6432Node views), and generates the PipeWire sink-to-ALSA map.
+- Default sink resolution asks PipeWire metadata first (`pw-metadata -n default`, `default.audio.sink` / `default.configured.audio.sink`), then `pactl`, then the WirePlumber `default-nodes` state file.
+- Runtime settings (`settings.conf`, `wineasio-ctl`, GTK `wineasio-panel`): period_frames, periods, rt_priority, audio_cpu, callback_cpu, irq_cpus, cstate_max_latency, governor, rt_throttle, irq_thread_priority, usb_keep_awake, cpu_dma_latency, buffer_align, use_mmap, bt_rate, bt_idle_ms.  All are optional; the default path is identical to a plain direct-ALSA implementation.
+- Optional tuning is re-applied at ASIO Start (`wineasio-ctl apply-tuning`, spawned detached before PCM setup, `sudo -n` only), not by boot units; failures are written to `tuning-status.json` and notified via `notify-send`.
 
 Audio path:
 
 ```text
 ASIO host -> PE DLL (ASIO COM) -> unixlib -> snd_pcm_writei(hw:) -> ALSA hardware
 ```
+An optional mmap write path (`use_mmap=1`) writes directly into the ALSA ring
+via `snd_pcm_mmap_begin/commit`; the default remains `snd_pcm_writei` (RW
+interleaved).  An optional 64-byte aligned staging buffer (`buffer_align=64`)
+is also available.
 
 The existing eventfd callback hand-off is reused:
 
@@ -48,8 +54,8 @@ There is no resampling inside WineASIO. The exact rate is requested with `snd_pc
 
 ## Sample-rate behavior
 
-- The card's usable rates are probed by attempting exact `hw_params` configurations for standard rates.
-- `CanSampleRate()` answers from that probe list.
+- The card's usable rates are queried from ALSA's constraint set (`snd_pcm_hw_params_test_rate`/constraint query) without committing `hw_params`; this avoids clock switching during rate probing on USB devices.
+- `CanSampleRate()` answers from that list.
 - `SetSampleRate()` reconfigures the PCM with `snd_pcm_hw_free()` followed by new `hw_params`, only while the stream is in Prepared/Initialized state.
 - A rate the hardware rejects returns `ASE_NoClock`.
 - The reference implementation uses period size 256 frames and 4 periods, giving a 1024-frame buffer. It reports period size 256 to the host.
@@ -79,11 +85,11 @@ Additional observations:
 ## Limitations of the reference implementation
 
 - Stereo playback only: 2 outputs and 0 inputs.
-- Preferred period 256 frames / 4 periods; the backend falls back to device-supported period/period values and reports actual sizes.
-- Newly plugged/unplugged cards require re-running the enumeration/registration script and restarting the host to refresh the ASIO device list. The active ASIO device reopens on the next Start after a loss and exposes `GetErrorMessage` text.
-- Default ASIO entry maps the current WirePlumber/PipeWire default sink to its ALSA card when the state file and map are available; non-ALSA defaults fall back to the shared ALSA `default` PCM.
-- Linux x86_64 Wine 11 PE/unixlib was the tested target.
-- Capture, multichannel, flexible buffer sizing, and upstream settings integration are unimplemented.
+- Preferred period is 256 frames / 4 periods by default (configurable via `period_frames` / `periods`); the backend falls back to device-supported values and reports actual sizes.
+- Newly plugged/unplugged cards require re-running the enumeration/registration script and restarting the host to refresh the ASIO device list (an optional `scripts/wineasio-hotplug-watch` helper re-enumerates and notifies). The active ASIO device reopens on the next Start after a loss and exposes `GetErrorMessage` text.
+- Default ASIO entry maps the current PipeWire default sink (via `pw-metadata`, `pactl` or the WirePlumber state file) to its ALSA card; non-ALSA defaults fall back to the shared ALSA `default` PCM.
+- Linux x86_64 (and 32-bit WoW64 PE) Wine 11 PE/unixlib were the tested targets. The 32-bit PE DLL uses thiscall for ASIO methods (IUnknown remains stdcall).
+- Capture, multichannel and DSD/DoP are unimplemented.
 
 ## Proposed upstream integration
 
