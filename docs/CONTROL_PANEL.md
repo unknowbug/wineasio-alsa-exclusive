@@ -32,6 +32,8 @@ rt_priority=80
 audio_cpu=-1
 irq_cpus=
 cstate_max_latency=-1
+buffer_align=0
+use_mmap=0
 bt_rate=44100
 bt_idle_ms=2000
 ```
@@ -44,6 +46,8 @@ bt_idle_ms=2000
 | `audio_cpu` | -1 or 0..N-1 | CPU the ALSA audio thread is pinned to; -1 = no affinity. Read at stream Init. |
 | `irq_cpus` | CPU list, e.g. `0` or `0-3,8`; empty = unmanaged | CPU list applied to the xHCI IRQ(s) of USB audio-class devices via `wineasio-admin`. |
 | `cstate_max_latency` | -1 or 0..1000000 | Disable every cpuidle state whose exit latency (µs) is above this value on all CPUs; -1 = no limit (applying it re-enables all states). Runtime only. |
+| `buffer_align` | 0 or 64 | 0 = plain `calloc` staging buffer; 64 = 64-byte aligned `posix_memalign` buffer (size rounded up to a cache line). Read at stream Init. |
+| `use_mmap` | 0 or 1 | 0 = RW interleaved `snd_pcm_writei` path; 1 = write directly into the ALSA mmap ring via `snd_pcm_mmap_begin/commit` (no staging copy). Falls back to RW if the device rejects mmap access. Read at stream Init. |
 | `bt_rate` | 44100 or 48000 | Fixed BlueALSA/ASIO endpoint rate. The setup script writes `--a2dp-force-audio-cd` for 44100. |
 | `bt_idle_ms` | 0..60000 | Grace after Stop before BlueALSA hands the A2DP device back to WirePlumber. |
 
@@ -54,8 +58,8 @@ DSP resampler.
 
 ## Apply timing
 
-- Buffer, RT priority, `audio_cpu`, Bluetooth rate and grace: next ASIO stream
-  / Foobar restart.
+- Buffer, RT priority, `audio_cpu`, `buffer_align`, `use_mmap`, Bluetooth rate
+  and grace: next ASIO stream / Foobar restart.
 - CPU governor, `sched_rt_runtime_us`, and IRQ affinity (`set-irq-affinity` /
   `apply-irq`), C-state limit (`set-cstate-limit` / `apply-cstates`): immediate
   system changes. IRQ affinity and C-state limits are runtime only; the kernel
@@ -83,6 +87,8 @@ DSP resampler.
 ~/.config/wineasio/bin/wineasio-ctl cstates
 ~/.config/wineasio/bin/wineasio-ctl set-cstate-limit 20
 ~/.config/wineasio/bin/wineasio-ctl apply-cstates
+~/.config/wineasio/bin/wineasio-ctl set buffer_align 64
+~/.config/wineasio/bin/wineasio-ctl set use_mmap 1
 ~/.config/wineasio/bin/wineasio-ctl apply-tuning
 ~/.config/wineasio/bin/wineasio-ctl status
 ```

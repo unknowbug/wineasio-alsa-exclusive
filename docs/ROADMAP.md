@@ -29,8 +29,11 @@ no mixing, no volume processing, no dither; unsupported rates return
 - Automatic apply of `irq_cpus` and `cstate_max_latency` when an ASIO stream
   starts (driver spawns `wineasio-ctl apply-tuning`, detached, `sudo -n`
   only); tuned settings are applied per playback session, no boot unit.
-- `alsa_buf` allocated 64-byte aligned (`posix_memalign`, size rounded up to a
-  cache line).
+- Optional 64-byte aligned `alsa_buf` (`buffer_align=64`, `posix_memalign`, size
+  rounded up to a cache line; default 0 = plain calloc).
+- Optional ALSA mmap write path (`use_mmap=1`, `snd_pcm_mmap_begin/commit`
+  directly into the mapped ring, no staging copy; falls back to RW if the
+  device rejects mmap access). Default 0 = `snd_pcm_writei`.
 - 32-bit PE build compiles; runtime validation still pending.
 
 ## Pending — system scheduling and power
@@ -46,7 +49,7 @@ no mixing, no volume processing, no dither; unsupported rates return
 ## Pending — driver code
 
 - Expose xrun/error state outside the Stop log line.
-- Evaluate an ALSA mmap/zero-copy path (larger change; measure first).
+- Measure the optional mmap path against the RW path (same machine, same track).
 
 ## Pending — generality / features
 

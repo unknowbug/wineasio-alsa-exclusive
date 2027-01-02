@@ -10,12 +10,14 @@ DEFAULTS = {
     "audio_cpu": -1,
     "irq_cpus": "",
     "cstate_max_latency": -1,
+    "buffer_align": 0,
+    "use_mmap": 0,
     "bt_rate": 44100,
     "bt_idle_ms": 2000,
 }
 
 ORDER = ("period_frames", "periods", "rt_priority", "audio_cpu", "irq_cpus",
-         "cstate_max_latency", "bt_rate", "bt_idle_ms")
+         "cstate_max_latency", "buffer_align", "use_mmap", "bt_rate", "bt_idle_ms")
 
 
 def config_dir():
@@ -105,6 +107,10 @@ def validate(key, value):
     if key == "cstate_max_latency":
         if value != -1 and not 0 <= value <= 1000000:
             raise ValueError("cstate_max_latency must be -1 (no limit) or 0..1000000")
+    if key == "buffer_align" and value not in (0, 64):
+        raise ValueError("buffer_align must be 0 or 64")
+    if key == "use_mmap" and value not in (0, 1):
+        raise ValueError("use_mmap must be 0 or 1")
     if key == "bt_rate" and value not in (44100, 48000):
         raise ValueError("bt_rate must be 44100 or 48000")
     if key == "bt_idle_ms" and not 0 <= value <= 60000:

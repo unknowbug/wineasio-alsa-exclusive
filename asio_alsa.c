@@ -71,6 +71,8 @@ typedef struct {
     int bt_rate;
     int rt_priority;
     int audio_cpu;
+    int buffer_align;
+    BOOL use_mmap;
     BOOL rate_rejected;
     char bt_mac[32];
     int sample_rate;
@@ -674,10 +676,15 @@ static void write_silence(AsioStream *stream, int periods)
 /* The interleaved period buffer sits on the audio thread's hot path; keep it
  * on 64-byte boundaries so a period never straddles cache lines and libc's
  * allocation header cannot shift it.  Size is rounded up to a full line. */
-static void *alloc_alsa_buf(size_t size)
+static void *alloc_alsa_buf(size_t size, int align)
 {
     void *buf = NULL;
 
+    if (align < 64) {
+        if (size == 0)
+            return NULL;
+        return calloc(1, size);
+    }
     size = (size + 63u) & ~(size_t)63u;
     if (size == 0)
         return NULL;
@@ -687,7 +694,8 @@ static void *alloc_alsa_buf(size_t size)
     return buf;
 }
 
-static void convert_output(AsioStream *stream, int index)
+static void convert_output_range(AsioStream *stream, int index, int src_offset,
+                                 unsigned char *dst, int frames)
 {
     int i, ch;
     int32_t *left = (int32_t *)stream->outputs[0].pe_buffer[index];
@@ -695,8 +703,13 @@ static void convert_output(AsioStream *stream, int index)
     int have_left = stream->outputs[0].active && left;
     int have_right = stream->outputs[1].active && right;
     int32_t *mono = (!have_right && have_left) ? left : NULL;
-    unsigned char *dst = stream->alsa_buf;
-    int frames = stream->period_size;
+
+    if (have_left)
+        left += src_offset;
+    if (have_right)
+        right += src_offset;
+    if (mono)
+        mono += src_offset;
 
     if (stream->pcm_format == SND_PCM_FORMAT_S32_LE) {
         int32_t *out = (int32_t *)dst;
@@ -749,6 +762,121 @@ static void convert_output(AsioStream *stream, int index)
     }
 }
 
+static void convert_output(AsioStream *stream, int index)
+{
+    convert_output_range(stream, index, 0, stream->alsa_buf, stream->period_size);
+}
+
+/* Start an mmap playback stream once enough frames have been committed to
+ * reach the configured start threshold (the RW path does this inside
+ * snd_pcm_writei). */
+static void mmap_maybe_start(AsioStream *stream)
+{
+    snd_pcm_sframes_t avail, threshold;
+
+    if (snd_pcm_state(stream->pcm) != SND_PCM_STATE_PREPARED)
+        return;
+    threshold = stream->buffer_size > stream->period_size ? stream->period_size : 0;
+    avail = snd_pcm_avail_update(stream->pcm);
+    if (avail >= 0 && avail <= threshold)
+        snd_pcm_start(stream->pcm);
+}
+
+/* Write one period through the ALSA mmap ring: the converted samples go
+ * straight into the driver's mapped buffer via snd_pcm_mmap_begin/commit. */
+static void write_period_mmap(AsioStream *stream, int buffer_index, BOOL have_host)
+{
+    int done = 0;
+    int total = stream->period_size;
+    size_t frame_bytes = (size_t)stream->pcm_channels * stream->bytes_per_sample;
+
+    while (done < total) {
+        snd_pcm_sframes_t avail;
+        const snd_pcm_channel_area_t *areas;
+        snd_pcm_uframes_t offset, frames;
+        unsigned char *dst;
+        int rc;
+
+        if (__atomic_load_n(&stream->thread_stop, __ATOMIC_ACQUIRE))
+            return;
+        avail = snd_pcm_avail_update(stream->pcm);
+        if (avail < 0) {
+            if (avail == -EPIPE) {
+                __atomic_add_fetch(&stream->xrun_count, 1, __ATOMIC_RELAXED);
+                snd_pcm_prepare(stream->pcm);
+                return;
+            }
+            if (avail == -EAGAIN) {
+                snd_pcm_wait(stream->pcm, 100);
+                continue;
+            }
+            fprintf(stderr, "[WineASIO-ALSA] mmap avail failed: %ld %s state=%d\n",
+                    (long)avail, snd_strerror((int)avail), (int)snd_pcm_state(stream->pcm));
+            __atomic_store_n(&stream->device_lost, TRUE, __ATOMIC_RELEASE);
+            __atomic_store_n(&stream->thread_stop, TRUE, __ATOMIC_RELEASE);
+            return;
+        }
+        if (avail < total - done) {
+            rc = snd_pcm_wait(stream->pcm, 100);
+            if (__atomic_load_n(&stream->thread_stop, __ATOMIC_ACQUIRE))
+                return;
+            if (rc < 0) {
+                if (rc == -EPIPE) {
+                    __atomic_add_fetch(&stream->xrun_count, 1, __ATOMIC_RELAXED);
+                    snd_pcm_prepare(stream->pcm);
+                    return;
+                }
+                if (rc == -EAGAIN)
+                    continue;
+                __atomic_store_n(&stream->device_lost, TRUE, __ATOMIC_RELEASE);
+                __atomic_store_n(&stream->thread_stop, TRUE, __ATOMIC_RELEASE);
+                return;
+            }
+            continue;
+        }
+        rc = snd_pcm_mmap_begin(stream->pcm, &areas, &offset, &frames);
+        if (rc < 0) {
+            if (rc == -EPIPE) {
+                __atomic_add_fetch(&stream->xrun_count, 1, __ATOMIC_RELAXED);
+                snd_pcm_prepare(stream->pcm);
+                return;
+            }
+            if (rc == -EAGAIN) {
+                snd_pcm_wait(stream->pcm, 100);
+                continue;
+            }
+            fprintf(stderr, "[WineASIO-ALSA] mmap begin failed: %d %s\n",
+                    rc, snd_strerror(rc));
+            __atomic_store_n(&stream->device_lost, TRUE, __ATOMIC_RELEASE);
+            __atomic_store_n(&stream->thread_stop, TRUE, __ATOMIC_RELEASE);
+            return;
+        }
+        if (frames > (snd_pcm_uframes_t)(total - done))
+            frames = (snd_pcm_uframes_t)(total - done);
+        dst = (unsigned char *)areas[0].addr +
+              (areas[0].first + offset * areas[0].step) / 8;
+        if (have_host)
+            convert_output_range(stream, buffer_index, done, dst, (int)frames);
+        else
+            memset(dst, 0, (size_t)frames * frame_bytes);
+        rc = snd_pcm_mmap_commit(stream->pcm, offset, frames);
+        if (rc < 0) {
+            if (rc == -EPIPE) {
+                __atomic_add_fetch(&stream->xrun_count, 1, __ATOMIC_RELAXED);
+                snd_pcm_prepare(stream->pcm);
+                return;
+            }
+            fprintf(stderr, "[WineASIO-ALSA] mmap commit failed: %d %s\n",
+                    rc, snd_strerror(rc));
+            __atomic_store_n(&stream->device_lost, TRUE, __ATOMIC_RELEASE);
+            __atomic_store_n(&stream->thread_stop, TRUE, __ATOMIC_RELEASE);
+            return;
+        }
+        done += (int)frames;
+        mmap_maybe_start(stream);
+    }
+}
+
 static void *alsa_thread_proc(void *arg)
 {
     AsioStream *stream = arg;
@@ -783,6 +911,9 @@ static void *alsa_thread_proc(void *arg)
         if (__atomic_load_n(&stream->thread_stop, __ATOMIC_ACQUIRE))
             break;
 
+        if (stream->use_mmap) {
+            write_period_mmap(stream, stream->buffer_index, host_done);
+        } else {
         if (host_done)
             convert_output(stream, stream->buffer_index);
         else
@@ -817,6 +948,7 @@ static void *alsa_thread_proc(void *arg)
                 p += (size_t)n * stream->pcm_channels * stream->bytes_per_sample;
                 left -= (int)n;
             }
+        }
         }
     }
     return NULL;
@@ -859,8 +991,18 @@ static int configure_pcm(AsioStream *stream, int rate, BOOL update_fields)
 
     snd_pcm_hw_params_alloca(&params);
     if ((rc = snd_pcm_hw_params_any(stream->pcm, params)) < 0) goto fail;
-    if ((rc = snd_pcm_hw_params_set_access(stream->pcm, params,
-                                           SND_PCM_ACCESS_RW_INTERLEAVED)) < 0) goto fail;
+    {
+        snd_pcm_access_t access = stream->use_mmap ? SND_PCM_ACCESS_MMAP_INTERLEAVED
+                                                   : SND_PCM_ACCESS_RW_INTERLEAVED;
+        rc = snd_pcm_hw_params_set_access(stream->pcm, params, access);
+        if (rc < 0 && stream->use_mmap) {
+            fprintf(stderr, "[WineASIO-ALSA] mmap access rejected for '%s', falling back to RW\n",
+                    stream->device);
+            stream->use_mmap = FALSE;
+            rc = snd_pcm_hw_params_set_access(stream->pcm, params, SND_PCM_ACCESS_RW_INTERLEAVED);
+        }
+        if (rc < 0) goto fail;
+    }
     if ((rc = snd_pcm_hw_params_set_format(stream->pcm, params, stream->pcm_format)) < 0) goto fail;
     if ((rc = snd_pcm_hw_params_set_channels(stream->pcm, params, stream->pcm_channels)) < 0) goto fail;
     if ((rc = snd_pcm_hw_params_set_rate(stream->pcm, params, (unsigned int)rate, 0)) < 0) goto fail;
@@ -894,7 +1036,7 @@ static int configure_pcm(AsioStream *stream, int rate, BOOL update_fields)
         stream->buffer_size = (int)buffer_size;
         stream->alsa_buf_size = (size_t)period * stream->pcm_channels * stream->bytes_per_sample;
         free(stream->alsa_buf);
-        stream->alsa_buf = alloc_alsa_buf(stream->alsa_buf_size);
+        stream->alsa_buf = alloc_alsa_buf(stream->alsa_buf_size, stream->buffer_align);
         if (!stream->alsa_buf)
             return -ENOMEM;
     }
@@ -1122,6 +1264,10 @@ static NTSTATUS asio_init(void *args)
         if (stream->audio_cpu < -1 || (ncpu > 0 && stream->audio_cpu >= ncpu))
             stream->audio_cpu = -1;
     }
+    stream->buffer_align = settings_get_int("buffer_align", 0);
+    if (stream->buffer_align != 64)
+        stream->buffer_align = 0;
+    stream->use_mmap = settings_get_int("use_mmap", 0) ? TRUE : FALSE;
     stream->state = Loaded;
 
     if (params->config.sink[0])
@@ -1270,7 +1416,14 @@ static NTSTATUS asio_start(void *args)
         params->result = ASE_HWMalfunction;
         return STATUS_SUCCESS;
     }
-    write_silence(stream, stream->periods > 1 ? stream->periods - 1 : 0);
+    if (stream->use_mmap) {
+        int i, n = stream->periods > 1 ? stream->periods - 1 : 0;
+        __atomic_store_n(&stream->thread_stop, FALSE, __ATOMIC_RELEASE);
+        for (i = 0; i < n; i++)
+            write_period_mmap(stream, 0, FALSE);
+    } else {
+        write_silence(stream, stream->periods > 1 ? stream->periods - 1 : 0);
+    }
     stream->buffer_index = 0;
     stream->cycle_seq = 0;
     stream->done_seq = 0;
