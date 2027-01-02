@@ -68,12 +68,12 @@ no mixing, no volume processing, no dither; unsupported rates return
 - Hotplug watcher (`scripts/wineasio-hotplug-watch`) polls /proc/asound/cards and re-runs enumeration; a udev rule/systemd user unit is not installed by default.
 - Enumeration: USB-only default, `--all` option, slot limit `WINEASIO_MAX_SLOTS` (1..64, default 8).
 - Capture / multichannel / DSD-DoP: not implemented. The backend opens a playback PCM only (num_inputs = 0) and is fixed to 2 channels; the PCM2902 has capture, XMOS playback only; XMOS exposes S32_LE only (176.4k, no 352.8k for DoP). These need separate stream design work.
-- Optional direct PipeWire metadata query instead of the state-file/mapping path (not implemented).
+- Default-sink resolution now asks PipeWire metadata first (`pw-metadata -n default`, `default.audio.sink` / `default.configured.audio.sink`), then falls back to `pactl` and the WirePlumber state file.
 
 ## Pending — project / upstream
 
 - Upstream issue/discussion pointing to `docs/UPSTREAM_RFC.md`.
-- CI, packaging: `tests/test_settings_unit.py` covers settings validation (hardware-independent); full CI still pending.
+- CI: `.github/workflows/ci.yml` runs the settings unit test, Python syntax checks and bash `-n` checks; packaging and upstream issue still pending.
 - Hardware-side experiments remain separate: USB isolation, linear supplies,
   FPGA/SRAM FIFO reclock; software only reduces interference.
 

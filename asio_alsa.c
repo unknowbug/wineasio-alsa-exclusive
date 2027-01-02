@@ -512,6 +512,45 @@ static BOOL read_state_default_sink(char *sink, size_t sink_len)
     return FALSE;
 }
 
+/* Direct PipeWire metadata query for the current default sink (no
+ * wireplumber state file and no pactl needed).  pw-metadata prints lines
+ * such as: update: id:0 key:'default.audio.sink'
+ * value:'{"name":"alsa_output...."}' type:'Spa:String:JSON' */
+static BOOL read_pw_default_sink(char *sink, size_t sink_len)
+{
+    FILE *f;
+    char line[1024];
+
+    f = popen("LC_ALL=C timeout 5 pw-metadata -n default 2>/dev/null", "r");
+    if (!f)
+        return FALSE;
+    while (fgets(line, sizeof(line), f)) {
+        const char *key = strstr(line, "key:'default.audio.sink'");
+        const char *p, *end;
+
+        if (!key)
+            key = strstr(line, "key:'default.configured.audio.sink'");
+        if (!key)
+            continue;
+        p = strstr(key, "\"name\"");
+        if (!p)
+            continue;
+        p = strchr(p, ':');
+        if (!p || !(p = strchr(p, '"')))
+            continue;
+        p++;
+        end = strchr(p, '"');
+        if (!end)
+            continue;
+        snprintf(sink, sink_len, "%.*s", (int)(end - p), p);
+        sink[strcspn(sink, "\r\n")] = '\0';
+        pclose(f);
+        return sink[0] != '\0';
+    }
+    pclose(f);
+    return FALSE;
+}
+
 static BOOL read_sink_alsa_map(const char *sink, char *device, size_t device_len)
 {
     const char *xdg_config = getenv("XDG_CONFIG_HOME");
@@ -587,14 +626,16 @@ static void resolve_default_device(char *out, size_t out_size)
     BOOL in_sink = FALSE;
 
     snprintf(out, out_size, "default");
-    f = popen("LC_ALL=C pactl get-default-sink 2>/dev/null", "r");
-    if (f) {
-        if (fgets(sink, sizeof(sink), f)) {
-            pclose(f);
-            sink[strcspn(sink, "\r\n")] = '\0';
-        } else {
-            pclose(f);
-            sink[0] = '\0';
+    if (!read_pw_default_sink(sink, sizeof(sink))) {
+        f = popen("LC_ALL=C pactl get-default-sink 2>/dev/null", "r");
+        if (f) {
+            if (fgets(sink, sizeof(sink), f)) {
+                pclose(f);
+                sink[strcspn(sink, "\r\n")] = '\0';
+            } else {
+                pclose(f);
+                sink[0] = '\0';
+            }
         }
     }
     if (!sink[0]) {
