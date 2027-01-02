@@ -172,7 +172,10 @@ def privileged(argv, parent):
 
 class Panel:
     def __init__(self):
-        self.win = Gtk.Window(title="WineASIO 控制面板")
+        title = "WineASIO 控制面板"
+        if os.geteuid() == 0:
+            title += " <root>"
+        self.win = Gtk.Window(title=title)
         self.win.set_default_size(760, 560)
         self.win.set_position(Gtk.WindowPosition.CENTER)
         self.win.connect("destroy", Gtk.main_quit)
