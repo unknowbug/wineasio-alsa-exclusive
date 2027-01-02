@@ -66,7 +66,13 @@ grep xhci /proc/interrupts
 cat /proc/irq/48/smp_affinity_list
 ```
 
-Avoid `threadirqs` unless the USB IRQ thread is given a priority above the
+`threadirqs` is a kernel boot parameter and is not toggled by WineASIO; add it
+to the bootloader command line yourself if you want to try it. When active,
+the xHCI IRQ becomes a kernel thread (`irq/<N>-xhci_hcd`). The root-only page
+of the control panel, `wineasio-admin irq-threads` and
+`wineasio-admin set-irq-thread-priority PRIO` (or
+`wineasio-ctl set-irq-thread-priority PRIO`) list those threads and set their
+`SCHED_FIFO` priority with `chrt`. Keep the IRQ thread priority above the
 `SCHED_FIFO 80` audio thread; otherwise the audio thread can starve the USB
 interrupt thread. With hard IRQs the interrupt handler preempts user RT work.
 

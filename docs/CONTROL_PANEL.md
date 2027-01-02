@@ -93,11 +93,18 @@ DSP resampler.
 ~/.config/wineasio/bin/wineasio-ctl status
 ```
 
-## System page
+## System page (root only)
 
-The CPU/system page reads the current governor, `sched_rt_runtime_us`, and
-the USB-audio xHCI IRQ(s) with their current affinity. Applying them uses
-`pkexec` to invoke `wineasio-admin`, which exposes:
+All root-requiring controls are grouped on the **CPU / 系统（需 root）** page:
+CPU governor, `sched_rt_runtime_us`, USB-audio xHCI IRQ affinity,
+`cstate_max_latency` and the xHCI IRQ-thread priority. The page is disabled
+(greyed out) when the panel is not running as root; a notice says that root
+(pkexec / sudo) is required and that changing system scheduling, IRQ affinity
+or C-state limits may affect system stability. A button tries to relaunch the
+panel through `pkexec`. Launch it as root explicitly with
+`pkexec ~/.config/wineasio/bin/wineasio-panel`.
+
+Applying the controls runs `wineasio-admin`, which exposes:
 
 ```text
 governors
@@ -111,7 +118,15 @@ apply-usb-audio-irq CPUS
 cstates
 apply-cstates US
 reset-cstates
+irq-threads
+set-irq-thread-priority PRIO
 ```
+
+`irq-threads` lists the kernel `irq/<N>-*` threads of the USB-audio xHCI
+IRQ(s) (they exist only when the kernel was booted with `threadirqs`);
+`set-irq-thread-priority PRIO` sets their `SCHED_FIFO` priority with `chrt`
+(1..99). The boot parameter itself is documentation only, never set by
+WineASIO.
 
 The governor change is system-wide and should be verified by listening on the
 specific machine; it is not a universal "performance is better" rule.

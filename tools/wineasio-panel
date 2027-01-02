@@ -136,7 +136,10 @@ def info_dialog(parent, text, error=False):
 
 def privileged(argv, parent):
     admin = os.path.join(BASE, "wineasio-admin")
-    cmd = ["pkexec", admin] + argv
+    if os.geteuid() == 0:
+        cmd = [admin] + argv
+    else:
+        cmd = ["pkexec", admin] + argv
     rc, out, err = run(cmd, timeout=30)
     if rc != 0:
         info_dialog(parent, f"系统设置失败：\n{err or out or 'pkexec failed (rc=%d)' % rc}", error=True)
@@ -156,7 +159,7 @@ class Panel:
         nb.append_page(self.build_status(), Gtk.Label(label="状态"))
         nb.append_page(self.build_audio(), Gtk.Label(label="缓冲 / 调度"))
         nb.append_page(self.build_bluetooth(), Gtk.Label(label="蓝牙"))
-        nb.append_page(self.build_system(), Gtk.Label(label="CPU / 系统"))
+        nb.append_page(self.build_system(), Gtk.Label(label="CPU / 系统（需 root）"))
         nb.append_page(self.build_diag(), Gtk.Label(label="诊断"))
         self.refresh()
 
@@ -280,6 +283,17 @@ class Panel:
 
     def build_system(self):
         box, grid = self.grid_page()
+        is_root = os.geteuid() == 0
+        if not is_root:
+            notice = Gtk.Label(label="⚠ 本页是需要 root 权限的系统级设置（pkexec / sudo）。"
+                                   "当前未以 root 运行，控件已禁用。修改 CPU 调度、IRQ 亲和、C-state "
+                                   "等可能影响系统稳定性；请用 pkexec wineasio-panel 启动，或点下方按钮。",
+                               xalign=0)
+            notice.set_line_wrap(True)
+            box.pack_start(notice, False, False, 0)
+            relaunch = Gtk.Button(label="以 root 重新启动面板（pkexec）")
+            relaunch.connect("clicked", self.relaunch_as_root)
+            box.pack_start(relaunch, False, False, 0)
         grid.attach(Gtk.Label(label="CPU governor", xalign=0), 0, 0, 1, 1)
         self.gov = Gtk.ComboBoxText()
         avail = available_governors()
@@ -325,6 +339,14 @@ class Panel:
         self.cstate_label = Gtk.Label(label="", xalign=0)
         self.cstate_label.set_line_wrap(True)
         grid.attach(self.cstate_label, 0, 5, 3, 1)
+        grid.attach(Gtk.Label(label="xHCI IRQ 线程优先级（需 threadirqs，1-99）", xalign=0), 0, 6, 1, 1)
+        self.irq_thread_prio = Gtk.SpinButton.new_with_range(1, 99, 1)
+        self.irq_thread_prio.set_value(90)
+        grid.attach(self.irq_thread_prio, 1, 6, 1, 1)
+        apply_ithr = Gtk.Button(label="应用（root）")
+        apply_ithr.connect("clicked", self.apply_irq_thread_prio)
+        grid.attach(apply_ithr, 2, 6, 1, 1)
+        grid.set_sensitive(is_root)
         note = Gtk.Label(label="governor 是系统级设置；每次只改一个变量，并按本机实际听感验收。"
                                "RT 限流改动临时生效，重启后由 sysctl 配置决定。", xalign=0)
         note.set_line_wrap(True)
@@ -341,6 +363,18 @@ class Panel:
         val = str(int(self.rt_throttle.get_value()))
         if privileged(["set-rt-throttle", val], self.win):
             info_dialog(self.win, f"sched_rt_runtime_us 已设置为 {val}。")
+            self.refresh()
+
+    def relaunch_as_root(self, *_):
+        try:
+            subprocess.Popen(["pkexec", os.path.abspath(sys.argv[0])])
+        except OSError as e:
+            info_dialog(self.win, f"无法通过 pkexec 启动：{e}", error=True)
+
+    def apply_irq_thread_prio(self, *_):
+        val = str(int(self.irq_thread_prio.get_value()))
+        if privileged(["set-irq-thread-priority", val], self.win):
+            info_dialog(self.win, f"xHCI IRQ 线程已设为 SCHED_FIFO {val}。")
             self.refresh()
 
     def apply_irq(self, *_):

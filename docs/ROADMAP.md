@@ -41,7 +41,10 @@ no mixing, no volume processing, no dither; unsupported rates return
 - Evaluate `/dev/cpu_dma_latency` (PM QoS) as an alternative to cpuidle disable.
 - Test global USB autosuspend / per-device delay; current devices already
   `power/control=on`.
-- If `threadirqs` is used, set the xHCI IRQ thread priority above `SCHED_FIFO 80`.
+- `threadirqs` stays a documented kernel boot parameter (not set by WineASIO);
+  when it is enabled, `wineasio-admin set-irq-thread-priority PRIO` (also
+  exposed on the root-only control-panel page and `wineasio-ctl`) sets the
+  xHCI IRQ thread priority with `chrt`.
 - Consider optional CPU affinity for the PE callback thread.
 - Optional boot-time persistence is documented but not installed by default.
 - Keep RT 80 unchanged during governor/C-state A/B.

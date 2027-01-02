@@ -129,6 +129,21 @@ def log_tuning(line):
         pass
 
 
+def irq_threads():
+    rc, out = run([admin_path(), "irq-threads"])
+    if rc != 0:
+        return 1
+    print(out)
+    return 0
+
+
+def set_irq_thread_priority(prio):
+    if not prio.isdigit() or not 1 <= int(prio) <= 99:
+        print("priority must be 1..99", file=sys.stderr)
+        return 2
+    return privileged(["set-irq-thread-priority", str(int(prio))])
+
+
 def apply_tuning():
     """Apply the configured IRQ affinity and C-state limit.
 
@@ -165,7 +180,7 @@ def apply_tuning():
 def main(argv):
     usage = ("usage: wineasio-ctl {list|get KEY|set KEY VALUE|status|apply-bluetooth"
              "|irqs|set-irq-affinity CPUS|apply-irq|cstates|set-cstate-limit US|apply-cstates"
-             "|apply-tuning}")
+             "|irq-threads|set-irq-thread-priority PRIO|apply-tuning}")
     if len(argv) < 2:
         print(usage, file=sys.stderr)
         return 2
@@ -221,6 +236,10 @@ def main(argv):
         return privileged(["apply-cstates", str(limit)])
     if cmd == "apply-cstates":
         return apply_cstates()
+    if cmd == "irq-threads":
+        return irq_threads()
+    if cmd == "set-irq-thread-priority" and len(argv) == 3:
+        return set_irq_thread_priority(argv[2])
     if cmd == "apply-tuning":
         return apply_tuning()
     print(usage, file=sys.stderr)

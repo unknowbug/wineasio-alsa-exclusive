@@ -195,6 +195,57 @@ reset_cstates() {
     list_cstates
 }
 
+# PIDs of kernel IRQ threads (irq/<N>-<name>) belonging to the xHCI IRQ(s)
+# that serve USB audio devices.  Only present when the kernel was booted with
+# threadirqs (or the driver asked for a threaded handler).
+irq_thread_pids() {
+    irqs=$(usb_audio_irqs | cut -f1 | sort -u)
+    [ -n "$irqs" ] || return 0
+    for d in /proc/[0-9]*; do
+        pid=${d#/proc/}
+        [ -r "$d/comm" ] || continue
+        comm=$(cat "$d/comm" 2>/dev/null || true)
+        case "$comm" in
+            irq/*)
+                num=${comm#irq/}
+                num=${num%%-*}
+                for irq in $irqs; do
+                    if [ "$num" = "$irq" ]; then
+                        echo "$pid"
+                        break
+                    fi
+                done
+                ;;
+        esac
+    done
+}
+
+list_irq_threads() {
+    pids=$(irq_thread_pids)
+    if [ -z "$pids" ]; then
+        echo "no xHCI IRQ thread for USB audio (threadirqs not enabled?)"
+        return 0
+    fi
+    for pid in $pids; do
+        comm=$(cat "/proc/$pid/comm" 2>/dev/null || echo '?')
+        info=$(ps -o cls=,rtprio= -p "$pid" 2>/dev/null | head -1 | tr -s ' ')
+        printf '%s\t%s\t%s\n' "$pid" "$comm" "${info# }"
+    done
+}
+
+set_irq_thread_priority() {
+    prio=${1:-}
+    case "$prio" in ''|*[!0-9]*) echo "invalid priority: $prio" >&2; exit 2 ;; esac
+    [ "$prio" -ge 1 ] && [ "$prio" -le 99 ] || { echo "priority must be 1..99" >&2; exit 2; }
+    pids=$(irq_thread_pids)
+    [ -n "$pids" ] || { echo "no xHCI IRQ thread for USB audio (threadirqs not enabled?)" >&2; exit 1; }
+    command -v chrt >/dev/null 2>&1 || { echo "chrt not found" >&2; exit 1; }
+    for pid in $pids; do
+        chrt -f -p "$prio" "$pid" >/dev/null || { echo "chrt failed for pid $pid" >&2; exit 1; }
+        echo "pid $pid $(cat "/proc/$pid/comm" 2>/dev/null) SCHED_FIFO $prio"
+    done
+}
+
 case "$cmd" in
     governors)
         available_governors
@@ -238,8 +289,15 @@ case "$cmd" in
         require_root
         reset_cstates
         ;;
+    irq-threads)
+        list_irq_threads
+        ;;
+    set-irq-thread-priority)
+        require_root
+        set_irq_thread_priority "${2:-}"
+        ;;
     *)
-        echo "usage: wineasio-admin {governors|set-governor GOV|get-rt-throttle|set-rt-throttle US|usb-audio-irqs|get-irq-affinity IRQ|set-irq-affinity IRQ CPUS|apply-usb-audio-irq CPUS|cstates|apply-cstates US|reset-cstates}" >&2
+        echo "usage: wineasio-admin {governors|set-governor GOV|get-rt-throttle|set-rt-throttle US|usb-audio-irqs|get-irq-affinity IRQ|set-irq-affinity IRQ CPUS|apply-usb-audio-irq CPUS|cstates|apply-cstates US|reset-cstates|irq-threads|set-irq-thread-priority PRIO}" >&2
         exit 2
         ;;
 esac
