@@ -671,6 +671,22 @@ static void write_silence(AsioStream *stream, int periods)
     }
 }
 
+/* The interleaved period buffer sits on the audio thread's hot path; keep it
+ * on 64-byte boundaries so a period never straddles cache lines and libc's
+ * allocation header cannot shift it.  Size is rounded up to a full line. */
+static void *alloc_alsa_buf(size_t size)
+{
+    void *buf = NULL;
+
+    size = (size + 63u) & ~(size_t)63u;
+    if (size == 0)
+        return NULL;
+    if (posix_memalign(&buf, 64, size) != 0)
+        return NULL;
+    memset(buf, 0, size);
+    return buf;
+}
+
 static void convert_output(AsioStream *stream, int index)
 {
     int i, ch;
@@ -878,7 +894,7 @@ static int configure_pcm(AsioStream *stream, int rate, BOOL update_fields)
         stream->buffer_size = (int)buffer_size;
         stream->alsa_buf_size = (size_t)period * stream->pcm_channels * stream->bytes_per_sample;
         free(stream->alsa_buf);
-        stream->alsa_buf = calloc(1, stream->alsa_buf_size);
+        stream->alsa_buf = alloc_alsa_buf(stream->alsa_buf_size);
         if (!stream->alsa_buf)
             return -ENOMEM;
     }
