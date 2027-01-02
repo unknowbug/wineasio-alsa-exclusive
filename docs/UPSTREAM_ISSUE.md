@@ -1,4 +1,6 @@
-# Proposed upstream issue (draft, not posted)
+# Upstream issue (posted)
+
+Posted: https://github.com/giang17/wineasio/issues/8
 
 Title: Wine 11 PE/unixlib WineASIO: direct ALSA hw backend and optional system tuning options
 
